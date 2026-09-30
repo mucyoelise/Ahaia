@@ -7,7 +7,10 @@ import Navigation from '../../components/ui/Navigation';
 import { FaPlus, FaTrash, FaCheck, FaArrowLeft, FaTimes } from 'react-icons/fa';
 import Link from 'next/link';
 import Image from 'next/image';
+import { useAuthStore } from '../../store/useAuthStore';
 import { useRouter } from 'next/navigation';
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
 interface Topic {
   id: number;
@@ -22,6 +25,9 @@ interface Option {
 
 export default function CreateQuizPage() {
   const router = useRouter();
+  const token = useAuthStore((state) => state.token);
+  const hydrated = useAuthStore((state) => state.hydrated);
+  const logout = useAuthStore((state) => state.logout);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [newTopic, setNewTopic] = useState('');
   const [selectedTopic, setSelectedTopic] = useState<number | null>(null);
@@ -34,17 +40,32 @@ export default function CreateQuizPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
-  const [image, setImage] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imagePath, setImagePath] = useState<string | null>(null);
-  const [isUploading, setIsUploading] = useState(false);
   const [externalImageUrl, setExternalImageUrl] = useState<string>('');
+
+  useEffect(() => {
+    if (!hydrated) return;
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+
+    fetch(`${API_URL}/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((response) => {
+      if (response.status === 401) {
+        logout();
+        router.replace('/login');
+      }
+    });
+  }, [hydrated, token, logout, router]);
 
   // Fetch topics on component mount
   useEffect(() => {
     const fetchTopics = async () => {
       try {
-        const response = await fetch('http://localhost:5000/topics');
+        const response = await fetch(`${API_URL}/topics`);
         const data = await response.json();
         setTopics(data);
       } catch (error) {
@@ -59,10 +80,11 @@ export default function CreateQuizPage() {
     if (!newTopic.trim()) return;
     
     try {
-      const response = await fetch('http://localhost:5000/topics', {
+      const response = await fetch(`${API_URL}/topics`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ name: newTopic }),
       });
@@ -97,8 +119,9 @@ export default function CreateQuizPage() {
         }
       });
     } else {
-      // @ts-ignore - We know the field exists
-      newOptions[index][field] = value;
+      if (field === 'text' || field === 'explanation') {
+        newOptions[index][field] = value as string;
+      }
     }
     
     setOptions(newOptions);
@@ -127,8 +150,8 @@ export default function CreateQuizPage() {
     setOptions(newOptions);
   };
 
-  // Handle image upload
-  const handleImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle local image preview
+  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     
@@ -147,8 +170,6 @@ export default function CreateQuizPage() {
       return;
     }
     
-    setImage(file);
-    
     // Create a preview
     const reader = new FileReader();
     reader.onloadend = () => {
@@ -156,44 +177,9 @@ export default function CreateQuizPage() {
     };
     reader.readAsDataURL(file);
     
-    // Upload the image to the server
-    const uploadImage = async () => {
-      setIsUploading(true);
-      
-      const formData = new FormData();
-      formData.append('file', file);
-      
-      try {
-        const response = await fetch('http://localhost:5000/upload', {
-          method: 'POST',
-          body: formData,
-        });
-        
-        if (response.ok) {
-          const data = await response.json();
-          // Ensure the path is properly formatted
-          setImagePath(data.path);
-          console.log('Image uploaded successfully, path:', data.path);
-          setIsUploading(false);
-        } else {
-          const error = await response.json();
-          setErrorMessage(error.error || 'Failed to upload image');
-          setIsUploading(false);
-          setTimeout(() => setErrorMessage(''), 3000);
-        }
-      } catch (error) {
-        console.error('Error uploading image:', error);
-        setErrorMessage('Failed to upload image');
-        setIsUploading(false);
-        setTimeout(() => setErrorMessage(''), 3000);
-      }
-    };
-    
-    uploadImage();
   };
   
   const handleRemoveImage = () => {
-    setImage(null);
     setImagePreview(null);
     setImagePath(null);
   };
@@ -228,10 +214,11 @@ export default function CreateQuizPage() {
     const finalImagePath = externalImageUrl || imagePath;
     
     try {
-      const response = await fetch('http://localhost:5000/questions', {
+      const response = await fetch(`${API_URL}/questions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           text: questionText,
@@ -252,7 +239,6 @@ export default function CreateQuizPage() {
           { text: '', is_correct: false, explanation: '' },
         ]);
         setLectureReference('');
-        setImage(null);
         setImagePreview(null);
         setImagePath(null);
         setExternalImageUrl('');
@@ -484,13 +470,13 @@ export default function CreateQuizPage() {
                         onChange={handleImageChange}
                         className="hidden"
                         id="image-upload"
-                        disabled={isUploading || !!externalImageUrl}
+                        disabled={!!externalImageUrl}
                       />
                       <label 
                         htmlFor="image-upload"
-                        className={`cursor-pointer inline-block px-4 py-2 bg-gray-800 hover:bg-gray-700 rounded-lg text-gray-300 transition-colors ${(isUploading || !!externalImageUrl) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        className={`cursor-pointer inline-block px-4 py-2 bg-gray-800 hover:bg-gray-700 rounded-lg text-gray-300 transition-colors ${externalImageUrl ? 'opacity-50 cursor-not-allowed' : ''}`}
                       >
-                        {isUploading ? 'Uploading...' : 'Choose Image'}
+                        Choose Image
                       </label>
                       <p className="mt-2 text-sm text-gray-500">PNG, JPG, or GIF (max 5MB)</p>
                     </div>

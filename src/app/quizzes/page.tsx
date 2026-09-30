@@ -7,6 +7,10 @@ import Navigation from '../components/ui/Navigation';
 import Link from 'next/link';
 import Image from 'next/image';
 import { FaSpinner, FaCheck, FaTimes, FaArrowRight, FaPlus } from 'react-icons/fa';
+import { useRouter } from 'next/navigation';
+import { useAuthStore } from '../store/useAuthStore';
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
 interface Option {
   id: number;
@@ -26,6 +30,10 @@ interface Question {
 }
 
 export default function QuizzesPage() {
+  const router = useRouter();
+  const token = useAuthStore((state) => state.token);
+  const hydrated = useAuthStore((state) => state.hydrated);
+  const logout = useAuthStore((state) => state.logout);
   const [topics, setTopics] = useState<{ id: number; name: string }[]>([]);
   const [selectedTopic, setSelectedTopic] = useState<number | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -34,6 +42,8 @@ export default function QuizzesPage() {
   const [isAnswered, setIsAnswered] = useState(false);
   const [isCorrect, setIsCorrect] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [questionStartedAt, setQuestionStartedAt] = useState(Date.now());
+  const [feedbackExplanation, setFeedbackExplanation] = useState<string | null>(null);
   
   interface Stat {
     id: number;
@@ -47,12 +57,33 @@ export default function QuizzesPage() {
   }
   
   const [stats, setStats] = useState<Stat[] | null>(null);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+
+    fetch(`${API_URL}/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((response) => {
+      if (response.status === 401) {
+        logout();
+        router.replace('/login');
+      }
+    });
+  }, [hydrated, token, logout, router]);
+
+  useEffect(() => {
+    if (questions.length > 0 && !stats) setQuestionStartedAt(Date.now());
+  }, [currentQuestionIndex, questions.length, stats]);
   
   // Fetch topics on component mount
   useEffect(() => {
     const fetchTopics = async () => {
       try {
-        const response = await fetch('http://localhost:5000/topics');
+        const response = await fetch(`${API_URL}/topics`);
         const data = await response.json();
         setTopics(data);
       } catch (error) {
@@ -74,8 +105,8 @@ export default function QuizzesPage() {
     setIsLoading(true);
     try {
       const url = selectedTopic 
-        ? `http://localhost:5000/quiz/random?count=10&topic_id=${selectedTopic}`
-        : 'http://localhost:5000/quiz/random?count=10';
+        ? `${API_URL}/quiz/random?count=10&topic_id=${selectedTopic}`
+        : `${API_URL}/quiz/random?count=10`;
       
       const response = await fetch(url);
       const data = await response.json();
@@ -90,37 +121,42 @@ export default function QuizzesPage() {
     }
   };
   
-  const handleOptionSelect = (optionId: number) => {
+  const handleOptionSelect = async (optionId: number) => {
     if (isAnswered) return;
     
     setSelectedOption(optionId);
-    setIsAnswered(true);
-    
     const currentQuestion = questions[currentQuestionIndex];
-    const selectedOpt = currentQuestion.options.find(opt => opt.id === optionId);
-    
-    if (selectedOpt) {
-      setIsCorrect(selectedOpt.is_correct);
-      
-      // Update stats
-      updateStats(currentQuestion.id, selectedOpt.is_correct);
+    const result = await submitAttempt(currentQuestion.id, optionId);
+    if (result) {
+      setIsCorrect(result.is_correct);
+      setFeedbackExplanation(result.explanation);
+      setIsAnswered(true);
     }
   };
   
-  const updateStats = async (questionId: number, isCorrect: boolean) => {
+  const submitAttempt = async (questionId: number, selectedOptionId: number) => {
     try {
-      await fetch('http://localhost:5000/stats', {
+      const response = await fetch(`${API_URL}/attempts`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           question_id: questionId,
-          is_correct: isCorrect,
+          selected_option_id: selectedOptionId,
+          time_spent_ms: Date.now() - questionStartedAt,
         }),
       });
+      if (response.status === 401) {
+        router.replace('/login');
+        return null;
+      }
+      if (!response.ok) return null;
+      return await response.json();
     } catch (error) {
-      console.error('Error updating stats:', error);
+      console.error('Error submitting attempt:', error);
+      return null;
     }
   };
   
@@ -137,7 +173,7 @@ export default function QuizzesPage() {
   
   const fetchStats = async () => {
     try {
-      const response = await fetch('http://localhost:5000/stats');
+      const response = await fetch(`${API_URL}/stats`);
       const data = await response.json();
       setStats(data);
     } catch (error) {
@@ -264,6 +300,7 @@ export default function QuizzesPage() {
                       setCurrentQuestionIndex(0);
                       setSelectedOption(null);
                       setIsAnswered(false);
+                      setFeedbackExplanation(null);
                     }}
                     className="mb-4 p-2 rounded-full bg-gray-800 hover:bg-gray-700 transition-colors flex items-center text-gray-400 hover:text-white"
                     aria-label="Back to quiz selection"
@@ -296,7 +333,7 @@ export default function QuizzesPage() {
                           <Image 
                             src={currentQuestion.image_path.startsWith('http') 
                               ? currentQuestion.image_path 
-                              : `http://localhost:5000${currentQuestion.image_path.startsWith('/') ? '' : '/'}${currentQuestion.image_path}`
+                              : `${API_URL}${currentQuestion.image_path.startsWith('/') ? '' : '/'}${currentQuestion.image_path}`
                             } 
                             alt="Question image" 
                             className="rounded-lg object-contain"
@@ -342,9 +379,9 @@ export default function QuizzesPage() {
                           <p className="font-medium mb-2">
                             {isCorrect ? 'Correct!' : 'Incorrect!'}
                           </p>
-                          {currentQuestion.options.find(opt => opt.is_correct)?.explanation && (
+                          {feedbackExplanation && (
                             <p className="text-sm text-gray-300">
-                              {currentQuestion.options.find(opt => opt.is_correct)?.explanation}
+                              {feedbackExplanation}
                             </p>
                           )}
                         </div>
