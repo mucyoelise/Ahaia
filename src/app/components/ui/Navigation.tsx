@@ -1,7 +1,9 @@
+"use client";
+
 import React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { FaHome, FaQuestionCircle, FaChartBar } from 'react-icons/fa';
+import { FaHome, FaQuestionCircle, FaChartBar, FaPlus } from 'react-icons/fa';
 import { useAuthStore } from '../../store/useAuthStore';
 
 const Navigation: React.FC = () => {
@@ -13,9 +15,16 @@ const Navigation: React.FC = () => {
   const logout = useAuthStore((state) => state.logout);
   const isLoggedIn = hydrated && !!token && !!user;
 
+  // Don't show bottom navigation bar on home or login/register pages
+  if (pathname === '/' || pathname === '/login' || pathname === '/register') {
+    return null;
+  }
+
   const isActive = (href: string) => pathname === href;
-  const linkClass = (href: string) => `flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-[#ff3040] ${
-    isActive(href) ? 'bg-[#ff3040] text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700 hover:text-white'
+  const linkClass = (href: string) => `flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-medium transition-all ${
+    isActive(href) 
+      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' 
+      : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700 hover:text-white'
   }`;
 
   const handleLogout = () => {
@@ -24,52 +33,45 @@ const Navigation: React.FC = () => {
   };
   
   return (
-    <div className="fixed bottom-0 left-0 right-0 bg-gray-900/80 backdrop-blur-md border-t border-gray-800 z-30">
-      <div className="max-w-3xl mx-auto p-3 space-y-3">
-        <div className="flex items-center justify-between gap-3 min-w-0">
-          {isLoggedIn ? (
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="flex items-center justify-center h-8 w-8 shrink-0 rounded-full bg-[#ff3040] text-white font-semibold">
-                {user.email.charAt(0).toUpperCase()}
-              </span>
-              <span className="truncate text-sm text-gray-300" title={user.email}>{user.email}</span>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="shrink-0 px-3 py-2 rounded-lg bg-gray-800 text-sm text-gray-300 hover:bg-gray-700 hover:text-white focus:outline-none focus:ring-2 focus:ring-[#ff3040]"
-              >
-                Logout
-              </button>
-            </div>
-          ) : hydrated ? (
-            <div className="ml-auto flex gap-2">
-              <Link href="/login" className="px-3 py-2 rounded-lg bg-gray-800 text-sm text-gray-300 hover:bg-gray-700 hover:text-white focus:outline-none focus:ring-2 focus:ring-[#ff3040]">Login</Link>
-              <Link href="/register" className="px-3 py-2 rounded-lg bg-[#ff3040] text-sm text-white hover:bg-[#e02030] focus:outline-none focus:ring-2 focus:ring-[#ff3040]">Register</Link>
-            </div>
-          ) : <span />}
-        </div>
-
-        <nav aria-label="Main navigation" className="flex flex-wrap justify-center gap-2">
+    <div className="fixed bottom-0 left-0 right-0 bg-[#070b14]/90 backdrop-blur-md border-t border-slate-800 z-30">
+      <div className="max-w-3xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
+        <nav aria-label="Main navigation" className="flex items-center gap-2">
           <Link href="/" className={linkClass('/')} aria-current={isActive('/') ? 'page' : undefined}>
             <FaHome />
-            Home
+            <span>Home</span>
           </Link>
           {isLoggedIn && (
             <>
               <Link href="/quizzes" className={linkClass('/quizzes')} aria-current={isActive('/quizzes') ? 'page' : undefined}>
                 <FaQuestionCircle />
-                Quizzes
+                <span>Quizzes</span>
               </Link>
               <Link href="/progress" className={linkClass('/progress')} aria-current={isActive('/progress') ? 'page' : undefined}>
                 <FaChartBar />
-                Progress
+                <span>Progress</span>
               </Link>
               <Link href="/quizzes/create" className={linkClass('/quizzes/create')} aria-current={isActive('/quizzes/create') ? 'page' : undefined}>
-                Create
+                <FaPlus />
+                <span>Create</span>
               </Link>
             </>
           )}
         </nav>
+
+        {isLoggedIn ? (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-400 hidden sm:inline max-w-[130px] truncate">
+              {user.email}
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs text-slate-300 hover:text-red-400 transition-colors"
+            >
+              Logout
+            </button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
