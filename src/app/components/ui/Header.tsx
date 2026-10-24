@@ -20,6 +20,7 @@ const Header: React.FC = () => {
     { label: 'Overview', href: '/' },
     { label: 'Quizzes', href: '/quizzes' },
     { label: 'Knowledge Map', href: '/progress' },
+    { label: 'My Materials', href: '/library' },
   ];
 
   return (

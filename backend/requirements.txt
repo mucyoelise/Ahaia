@@ -2,3 +2,9 @@ Flask
 Flask-CORS
 itsdangerous
 Werkzeug
+python-pptx
+pymupdf
+python-docx
+pytest
+requests
+python-dotenv

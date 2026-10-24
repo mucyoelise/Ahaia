@@ -1,0 +1,276 @@
+import json
+
+from chunking.pagination import paginate_card
+
+from . import prompts
+from .errors import LLMError
+
+MAX_TITLE_CHARS = 120
+MAX_KEY_TERMS = 3
+# "explanation should not be longer than the original" — a little slack for
+# normal rewriting variance, not a hard word-for-word cap.
+EXPLANATION_LENGTH_SLACK_RATIO = 1.15
+EXPLANATION_LENGTH_SLACK_WORDS = 5
+MAX_QUICK_CHECK_QUESTIONS = 3
+AWKWARD_TITLE_MARKERS = ("(continued)", "(part")
+
+
+def build_card_text(card: dict) -> str:
+    """Flattens one card's content blocks into plain text for the LLM. Notes are
+    lecturer asides, not core content, so they're excluded — consistent with
+    card_word_count elsewhere in the codebase."""
+    lines = []
+    for block in card.get("content", []):
+        block_type = block.get("type")
+        if block_type == "notes":
+            continue
+        if block_type == "table":
+            for row in block.get("rows", []):
+                lines.append(" | ".join(row))
+        elif block_type == "list_item":
+            lines.append(f"- {block.get('text', '')}")
+        else:
+            text = block.get("text", "")
+            if text:
+                lines.append(text)
+    return "\n".join(lines)
+
+
+def build_card_text_from_parts(parts: list) -> str:
+    return "\n".join(t for t in (build_card_text(p) for p in parts) if t)
+
+
+def group_cards_by_group_id(topic: dict) -> list:
+    """One entry per logical card (group_id) — every continuation part's text
+    combined, in order — since enhancement happens at the logical-card level."""
+    groups = {}
+    order = []
+    for card in topic.get("cards", []):
+        group_id = card["group_id"]
+        if group_id not in groups:
+            groups[group_id] = {
+                "group_id": group_id,
+                "title": card["title"],
+                "title_source": card["title_source"],
+                "texts": [],
+            }
+            order.append(group_id)
+        groups[group_id]["texts"].append(build_card_text(card))
+
+    return [
+        {
+            "group_id": groups[gid]["group_id"],
+            "title": groups[gid]["title"],
+            "title_source": groups[gid]["title_source"],
+            "text": "\n".join(t for t in groups[gid]["texts"] if t),
+        }
+        for gid in order
+    ]
+
+
+def _looks_awkward(title: str) -> bool:
+    lowered = title.lower()
+    return any(marker in lowered for marker in AWKWARD_TITLE_MARKERS)
+
+
+def enhance_topic(provider, topic: dict) -> dict:
+    """Calls the LLM once for the whole topic, validates the response, retries
+    once on a bad response, and returns {"cards": {group_id: enhancement}, "quick_check": [...]}.
+    Never raises for a *content* problem — only transport/rate-limit failures
+    (LLMError) propagate, so the caller can decide how to handle those."""
+    groups = group_cards_by_group_id(topic)
+    if not groups:
+        return {"cards": {}, "quick_check": []}
+
+    cards_block = "\n\n".join(
+        prompts.ENHANCE_CARD_BLOCK_TEMPLATE.format(
+            index=i, title_source=g["title_source"], title=g["title"], content_text=g["text"]
+        )
+        for i, g in enumerate(groups)
+    )
+    user_prompt = prompts.ENHANCE_USER_PROMPT_TEMPLATE.format(topic_title=topic["title"], cards_block=cards_block)
+
+    raw = provider.complete_json(prompts.ENHANCE_SYSTEM_PROMPT, user_prompt)
+    result = _parse_and_validate_enhancement(raw, groups)
+    if result is None:
+        raw = provider.complete_json(prompts.ENHANCE_SYSTEM_PROMPT, user_prompt)
+        result = _parse_and_validate_enhancement(raw, groups)
+
+    return result or {"cards": {}, "quick_check": []}
+
+
+def _parse_and_validate_enhancement(raw: str, groups: list):
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("cards"), list):
+        return None
+
+    by_index = dict(enumerate(groups))
+    validated_cards = {}
+    for item in data["cards"]:
+        if not isinstance(item, dict):
+            continue
+        group = by_index.get(item.get("card_index"))
+        if group is None:
+            continue
+        validated = _validate_card_enhancement(item, group)
+        if validated:
+            validated_cards[group["group_id"]] = validated
+
+    if not validated_cards:
+        return None  # the whole response was useless — caller retries once
+
+    quick_check = []
+    for item in (data.get("quick_check") or [])[: MAX_QUICK_CHECK_QUESTIONS + 1]:
+        validated_q = _validate_quick_check_question(item, by_index)
+        if validated_q:
+            quick_check.append(validated_q)
+        if len(quick_check) >= MAX_QUICK_CHECK_QUESTIONS:
+            break
+
+    return {"cards": validated_cards, "quick_check": quick_check}
+
+
+def _validate_card_enhancement(item: dict, group: dict):
+    title = item.get("title")
+    explanation = item.get("explanation")
+    example = item.get("example")
+    key_terms = item.get("key_terms")
+
+    if not isinstance(explanation, str) or not explanation.strip():
+        return None
+    explanation = explanation.strip()
+
+    if not isinstance(title, str) or not title.strip() or len(title) > MAX_TITLE_CHARS:
+        return None
+
+    original_words = len(group["text"].split())
+    explanation_words = len(explanation.split())
+    if original_words > 0 and explanation_words > original_words * EXPLANATION_LENGTH_SLACK_RATIO + EXPLANATION_LENGTH_SLACK_WORDS:
+        return None  # not concise enough — reject rather than show a longer "simplification"
+
+    clean_terms = []
+    if isinstance(key_terms, list):
+        source_lower = group["text"].lower()
+        for term_item in key_terms[:MAX_KEY_TERMS]:
+            if not isinstance(term_item, dict):
+                continue
+            term = term_item.get("term")
+            definition = term_item.get("definition")
+            if not isinstance(term, str) or not isinstance(definition, str):
+                continue
+            if not term.strip() or not definition.strip():
+                continue
+            if term.strip().lower() not in source_lower:
+                continue  # hallucinated term — not actually in the source
+            clean_terms.append({"term": term.strip(), "definition": definition.strip()})
+
+    if not isinstance(example, str) or not example.strip():
+        example = None
+    else:
+        example = example.strip()
+
+    # The title rule is enforced here, in code — not left to the model's judgment.
+    keep_original = group["title_source"] != "generated_fallback" and not _looks_awkward(group["title"])
+    final_title = group["title"] if keep_original else title.strip()
+
+    parts = paginate_card([{"type": "paragraph", "text": explanation}])
+
+    return {
+        "title": final_title,
+        "explanation": explanation,
+        "key_terms": clean_terms,
+        "example": example,
+        "parts": parts,
+        "total_parts": len(parts),
+    }
+
+
+def _validate_quick_check_question(item: dict, by_index: dict):
+    if not isinstance(item, dict):
+        return None
+
+    question = item.get("question")
+    options = item.get("options")
+    correct_index = item.get("correct_index")
+    explanation = item.get("explanation")
+    card_index = item.get("card_index")
+
+    if not isinstance(question, str) or not question.strip():
+        return None
+    if not isinstance(options, list) or not (2 <= len(options) <= 6):
+        return None
+    if not all(isinstance(o, str) and o.strip() for o in options):
+        return None
+    if not isinstance(correct_index, int) or isinstance(correct_index, bool) or not (0 <= correct_index < len(options)):
+        return None
+    if not isinstance(explanation, str) or not explanation.strip():
+        return None
+
+    group = by_index.get(card_index) if isinstance(card_index, int) else None
+
+    return {
+        "question": question.strip(),
+        "options": [o.strip() for o in options],
+        "correct_index": correct_index,
+        "explanation": explanation.strip(),
+        "group_id": group["group_id"] if group else None,
+    }
+
+
+def explain_simpler(provider, card_title: str, card_text: str, level: int, previous_explanation: str = None) -> dict:
+    """On-demand "explain it simpler" for one card. Level 1 is the first simpler
+    pass; level 2 ("still confused?") goes even simpler and references the first
+    explanation. Raises LLMError on transport failure; returns None if the
+    response fails validation even after one retry (caller shows a friendly error,
+    never a broken card)."""
+    if level == 2:
+        user_prompt = prompts.EXPLAIN_SIMPLER_USER_PROMPT_LEVEL_2.format(
+            previous_explanation=previous_explanation or "", title=card_title, content_text=card_text
+        )
+    else:
+        user_prompt = prompts.EXPLAIN_SIMPLER_USER_PROMPT_LEVEL_1.format(title=card_title, content_text=card_text)
+
+    for _attempt in range(2):
+        raw = provider.complete_json(prompts.EXPLAIN_SIMPLER_SYSTEM_PROMPT, user_prompt)
+        parsed = _parse_explain_simpler(raw)
+        if parsed:
+            return parsed
+    return None
+
+
+def _parse_explain_simpler(raw: str):
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    simple_explanation = data.get("simple_explanation")
+    analogy = data.get("analogy")
+    main_idea = data.get("main_idea")
+
+    if not isinstance(simple_explanation, str) or not simple_explanation.strip():
+        return None
+    if not isinstance(main_idea, str) or not main_idea.strip():
+        return None
+    if analogy is not None and not isinstance(analogy, str):
+        analogy = None
+
+    return {
+        "simple_explanation": simple_explanation.strip(),
+        "analogy": analogy.strip() if isinstance(analogy, str) and analogy.strip() else None,
+        "main_idea": main_idea.strip(),
+    }
+
+
+__all__ = [
+    "LLMError",
+    "build_card_text",
+    "group_cards_by_group_id",
+    "enhance_topic",
+    "explain_simpler",
+]

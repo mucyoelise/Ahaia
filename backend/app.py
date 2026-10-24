@@ -1,11 +1,21 @@
 from flask import Flask, request, jsonify
 from flask_cors import CORS
+from dotenv import load_dotenv
 import sqlite3
 import random
 import os
 from functools import wraps
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from werkzeug.security import generate_password_hash, check_password_hash
+
+# Load backend/.env before anything reads os.environ — LLM_PROVIDER/LLM_API_KEY
+# (step 5) live there, and nothing else in this app loaded .env until now.
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+
+from extraction import extract_document, ExtractionError, MAX_UPLOAD_BYTES
+from chunking import chunk_extracted, chunk_pasted_text
+import documents_store as docstore
+from llm import get_provider, start_enhancement_job, get_job_status, request_explain_simpler
 
 MASTERY_DECAY = 0.8
 MASTERY_IMPROVING_THRESHOLD = 0.5
@@ -15,6 +25,9 @@ MASTERY_ATTEMPT_LIMIT = 10
 
 app = Flask(__name__)
 CORS(app)
+# A little above MAX_UPLOAD_BYTES so our own "file_too_large" message (with its friendlier
+# wording) wins over Flask's generic 413 for files only slightly over the limit.
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES + 1024
 SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-key")
 DB_PATH = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "quiz_app.db"))
 token_serializer = URLSafeTimedSerializer(SECRET_KEY)
@@ -105,6 +118,10 @@ def init_db():
     c.execute("CREATE INDEX IF NOT EXISTS idx_attempts_user_created ON attempts (user_id, created_at)")
 
     conn.commit()
+
+    # Additive only — never touches the tables/data above (see documents_store.py).
+    docstore.init_documents_tables(conn)
+
     conn.close()
 
 
@@ -567,6 +584,319 @@ def search_questions():
 
     conn.close()
     return jsonify({"count": len(questions), "results": questions})
+
+
+def _extraction_error_response(error: ExtractionError):
+    return jsonify(error.to_dict()), error.http_status
+
+
+@app.route("/api/documents/extract", methods=["POST"])
+def extract_document_route():
+    if "file" not in request.files or request.files["file"].filename == "":
+        return _extraction_error_response(ExtractionError("no_file", "Please choose a file to upload."))
+
+    upload = request.files["file"]
+    data = upload.read()
+
+    try:
+        result = extract_document(data, upload.filename)
+    except ExtractionError as error:
+        return _extraction_error_response(error)
+    except Exception:
+        app.logger.exception("Unexpected error extracting document %r", upload.filename)
+        return _extraction_error_response(
+            ExtractionError(
+                "internal_error",
+                "Something went wrong while reading your file. Please try again.",
+                500,
+            )
+        )
+
+    return jsonify(result), 201
+
+
+@app.route("/api/documents/chunk", methods=["POST"])
+def chunk_document_route():
+    try:
+        if "file" in request.files and request.files["file"].filename:
+            upload = request.files["file"]
+            raw = upload.read()
+            extracted = extract_document(raw, upload.filename)
+            result = chunk_extracted(extracted)
+        else:
+            payload = request.get_json(silent=True) or {}
+            text = payload.get("text", "")
+            raw = text.encode("utf-8")
+            result = chunk_pasted_text(text)
+    except ExtractionError as error:
+        return _extraction_error_response(error)
+    except Exception:
+        app.logger.exception("Unexpected error chunking document")
+        return _extraction_error_response(
+            ExtractionError(
+                "internal_error",
+                "Something went wrong while preparing your cards. Please try again.",
+                500,
+            )
+        )
+
+    # Computed from the raw bytes while they're briefly in memory, then discarded —
+    # the file/text itself is never written anywhere (see documents_store.py).
+    result["content_hash"] = docstore.compute_content_hash(raw)
+    return jsonify(result), 201
+
+
+def _document_error_response(code: str, message: str, status: int):
+    return jsonify({"error": {"code": code, "message": message}}), status
+
+
+@app.route("/api/documents", methods=["GET"])
+@require_user
+def list_my_documents(user):
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    docs = docstore.list_documents(conn, user["id"])
+    conn.close()
+    return jsonify(docs)
+
+
+@app.route("/api/documents", methods=["POST"])
+@require_user
+def save_document(user):
+    payload = request.json or {}
+    content_hash = payload.get("content_hash")
+    if not content_hash:
+        return _document_error_response("missing_content_hash", "Missing content hash.", 400)
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+
+    existing_id = docstore.find_document_by_hash(conn, user["id"], content_hash)
+    if existing_id:
+        detail = docstore.get_document_detail(conn, user["id"], existing_id)
+        conn.close()
+        return jsonify({"duplicate": True, "document": detail}), 200
+
+    title = (payload.get("title") or "Untitled document").strip() or "Untitled document"
+    source_type = payload.get("source_type") or "txt"
+    layout = payload.get("layout") or "document"
+    topics = payload.get("topics") or []
+    warnings = payload.get("warnings") or []
+
+    document_id = docstore.create_document(conn, user["id"], title, source_type, layout, content_hash, topics, warnings)
+    detail = docstore.get_document_detail(conn, user["id"], document_id)
+    conn.close()
+    return jsonify({"duplicate": False, "document": detail}), 201
+
+
+@app.route("/api/documents/<int:document_id>", methods=["GET"])
+@require_user
+def get_my_document(user, document_id):
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    detail = docstore.get_document_detail(conn, user["id"], document_id)
+    conn.close()
+    if not detail:
+        return _document_error_response("not_found", "Document not found.", 404)
+    return jsonify(detail)
+
+
+@app.route("/api/documents/<int:document_id>", methods=["PATCH"])
+@require_user
+def rename_my_document(user, document_id):
+    payload = request.json or {}
+    title = (payload.get("title") or "").strip()
+    if not title:
+        return _document_error_response("invalid_title", "Title cannot be empty.", 400)
+
+    conn = sqlite3.connect(DB_PATH)
+    ok = docstore.rename_document(conn, user["id"], document_id, title)
+    conn.close()
+    if not ok:
+        return _document_error_response("not_found", "Document not found.", 404)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/documents/<int:document_id>", methods=["DELETE"])
+@require_user
+def delete_my_document(user, document_id):
+    conn = sqlite3.connect(DB_PATH)
+    ok = docstore.delete_document(conn, user["id"], document_id)
+    conn.close()
+    if not ok:
+        return _document_error_response("not_found", "Document not found.", 404)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/documents/<int:document_id>/reset", methods=["POST"])
+@require_user
+def reset_my_document(user, document_id):
+    conn = sqlite3.connect(DB_PATH)
+    ok = docstore.reset_progress(conn, user["id"], document_id)
+    conn.close()
+    if not ok:
+        return _document_error_response("not_found", "Document not found.", 404)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/documents/<int:document_id>/progress", methods=["PATCH"])
+@require_user
+def update_my_card_progress(user, document_id):
+    payload = request.json or {}
+    group_id = payload.get("group_id")
+    if not group_id:
+        return _document_error_response("missing_group_id", "group_id is required.", 400)
+
+    status = payload.get("status")
+    if status not in (None, "got_it", "confused"):
+        return _document_error_response("invalid_status", "status must be got_it, confused, or null.", 400)
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    if not docstore.is_document_owner(conn, user["id"], document_id):
+        conn.close()
+        return _document_error_response("not_found", "Document not found.", 404)
+
+    result = docstore.update_progress(
+        conn,
+        user["id"],
+        document_id,
+        group_id,
+        status=status,
+        saved=payload.get("saved"),
+        status_provided="status" in payload,
+        saved_provided="saved" in payload,
+    )
+    conn.close()
+    return jsonify(result)
+
+
+@app.route("/api/documents/<int:document_id>/position", methods=["PATCH"])
+@require_user
+def update_my_document_position(user, document_id):
+    payload = request.json or {}
+    last_card_index = payload.get("last_card_index")
+    if not isinstance(last_card_index, int) or last_card_index < 0:
+        return _document_error_response("invalid_position", "last_card_index must be a non-negative integer.", 400)
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    if not docstore.is_document_owner(conn, user["id"], document_id):
+        conn.close()
+        return _document_error_response("not_found", "Document not found.", 404)
+
+    docstore.update_position(conn, user["id"], document_id, last_card_index)
+    conn.close()
+    return jsonify({"ok": True})
+
+
+# --- LLM layer (step 5): availability, consent, enhancement, explain-simpler ---
+
+
+@app.route("/api/ai/status", methods=["GET"])
+def ai_status():
+    # Public — the frontend needs this before a student has even logged in, to
+    # decide whether to ever mention AI features at all.
+    return jsonify({"available": get_provider() is not None})
+
+
+@app.route("/api/me/settings", methods=["GET"])
+@require_user
+def get_my_settings(user):
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    settings = docstore.get_user_settings(conn, user["id"])
+    conn.close()
+    return jsonify(settings)
+
+
+@app.route("/api/me/settings", methods=["PATCH"])
+@require_user
+def update_my_settings(user):
+    payload = request.json or {}
+    ai_consent = payload.get("ai_consent")
+    if ai_consent not in ("accepted", "declined"):
+        return _document_error_response("invalid_ai_consent", "ai_consent must be 'accepted' or 'declined'.", 400)
+
+    conn = sqlite3.connect(DB_PATH)
+    settings = docstore.set_user_settings(conn, user["id"], ai_consent)
+    conn.close()
+    return jsonify(settings)
+
+
+@app.route("/api/documents/<int:document_id>/enhance", methods=["POST"])
+@require_user
+def enhance_my_document(user, document_id):
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    if not docstore.is_document_owner(conn, user["id"], document_id):
+        conn.close()
+        return _document_error_response("not_found", "Document not found.", 404)
+    settings = docstore.get_user_settings(conn, user["id"])
+    conn.close()
+
+    # "If they choose original text only, nothing is sent to the AI" — enforced
+    # here, server-side, not just by the frontend not asking.
+    if settings["ai_consent"] != "accepted":
+        return _document_error_response(
+            "ai_consent_required", "AI simplification requires your consent first.", 403
+        )
+
+    status = start_enhancement_job(document_id, DB_PATH)
+    return jsonify({"status": status})
+
+
+@app.route("/api/documents/<int:document_id>/enhancement-status", methods=["GET"])
+@require_user
+def get_my_enhancement_status(user, document_id):
+    conn = sqlite3.connect(DB_PATH)
+    owned = docstore.is_document_owner(conn, user["id"], document_id)
+    conn.close()
+    if not owned:
+        return _document_error_response("not_found", "Document not found.", 404)
+
+    return jsonify(get_job_status(document_id))
+
+
+@app.route("/api/documents/<int:document_id>/cards/<group_id>/explain-simpler", methods=["POST"])
+@require_user
+def explain_card_simpler(user, document_id, group_id):
+    payload = request.json or {}
+    level = payload.get("level", 1)
+    if level not in (1, 2):
+        return _document_error_response("invalid_level", "level must be 1 or 2.", 400)
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    if not docstore.is_document_owner(conn, user["id"], document_id):
+        conn.close()
+        return _document_error_response("not_found", "Document not found.", 404)
+    settings = docstore.get_user_settings(conn, user["id"])
+    conn.close()
+
+    if settings["ai_consent"] != "accepted":
+        return _document_error_response(
+            "ai_consent_required", "AI simplification requires your consent first.", 403
+        )
+
+    result, error_code = request_explain_simpler(DB_PATH, document_id, group_id, level)
+    if error_code:
+        messages = {
+            "ai_disabled": "AI simplification isn't available right now.",
+            "not_found": "That card couldn't be found.",
+            "ai_unavailable": "The AI couldn't explain this right now. Please try again in a moment.",
+        }
+        status_codes = {"ai_disabled": 503, "not_found": 404, "ai_unavailable": 503}
+        return _document_error_response(error_code, messages[error_code], status_codes[error_code])
+
+    return jsonify(result)
+
+
+@app.errorhandler(413)
+def handle_file_too_large(_error):
+    return _extraction_error_response(
+        ExtractionError("file_too_large", "That file is larger than 25 MB. Please upload a smaller file.", 413)
+    )
 
 
 # Create folder for image uploads if it doesn't exist
