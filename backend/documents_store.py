@@ -1,0 +1,528 @@
+"""Persistence for saved documents, chunked cards, and per-student progress.
+
+Design choice: the chunked topics/cards are stored as a single JSON blob per
+document (`document_cards.topics_json`), not normalized into topic/card/block
+tables. Reasoning:
+  - The player always reads the *entire* document at once to build the playback
+    sequence; nothing ever queries individual cards/blocks by field, so a
+    normalized schema buys no query flexibility here.
+  - The content shape (typed blocks: paragraph/list_item/table/subheading/notes)
+    already has a stable, nested JSON form from the chunker (backend/chunking) —
+    reconstructing that exactly from several linked tables would be extra
+    surface area for bugs with no real benefit.
+  - Progress (card_progress, document_position) is the part that genuinely needs
+    row-level querying (per student, per logical card) and *is* a real table.
+  - Keeping content as JSON also means step 5 (LLM rewrites) can update it
+    without a schema migration.
+
+Privacy rule from the plan: only the chunked result is ever stored. The
+original uploaded file/pasted text never touches the database — only a SHA-256
+hash of it (`content_hash`), computed once in the /api/documents/chunk route
+while the bytes are briefly in memory, used solely to detect "you already
+uploaded this" without keeping the file itself.
+"""
+
+import hashlib
+import json
+import sqlite3
+
+
+def compute_content_hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    """Safe, idempotent migration: SQLite has no "ADD COLUMN IF NOT EXISTS" that
+    works across the versions we care about, so check PRAGMA table_info first."""
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def init_documents_tables(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS documents (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            source_type TEXT NOT NULL,
+            layout TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            card_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            last_studied_at TEXT,
+            FOREIGN KEY (user_id) REFERENCES users (id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_user_hash ON documents (user_id, content_hash)"
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS document_cards (
+            document_id INTEGER PRIMARY KEY,
+            topics_json TEXT NOT NULL,
+            warnings_json TEXT NOT NULL DEFAULT '[]',
+            FOREIGN KEY (document_id) REFERENCES documents (id)
+        )
+        """
+    )
+    # Step 5 (LLM layer) additions — additive migrations onto an existing table.
+    _ensure_column(conn, "document_cards", "enhancement_json", "TEXT NOT NULL DEFAULT '{}'")
+    _ensure_column(conn, "document_cards", "quick_checks_json", "TEXT NOT NULL DEFAULT '{}'")
+    _ensure_column(conn, "document_cards", "explain_simpler_json", "TEXT NOT NULL DEFAULT '{}'")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_settings (
+            user_id INTEGER PRIMARY KEY,
+            ai_consent TEXT,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            CHECK (ai_consent IN ('accepted', 'declined') OR ai_consent IS NULL),
+            FOREIGN KEY (user_id) REFERENCES users (id)
+        )
+        """
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS card_progress (
+            user_id INTEGER NOT NULL,
+            document_id INTEGER NOT NULL,
+            group_id TEXT NOT NULL,
+            status TEXT,
+            saved BOOLEAN NOT NULL DEFAULT 0,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, document_id, group_id),
+            CHECK (status IN ('got_it', 'confused') OR status IS NULL),
+            FOREIGN KEY (user_id) REFERENCES users (id),
+            FOREIGN KEY (document_id) REFERENCES documents (id)
+        )
+        """
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS document_position (
+            user_id INTEGER NOT NULL,
+            document_id INTEGER NOT NULL,
+            last_card_index INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, document_id),
+            FOREIGN KEY (user_id) REFERENCES users (id),
+            FOREIGN KEY (document_id) REFERENCES documents (id)
+        )
+        """
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS quiz_answers (
+            user_id INTEGER NOT NULL,
+            document_id INTEGER NOT NULL,
+            topic_id TEXT NOT NULL,
+            question_index INTEGER NOT NULL,
+            selected_index INTEGER NOT NULL,
+            is_correct BOOLEAN NOT NULL,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, document_id, topic_id, question_index),
+            FOREIGN KEY (user_id) REFERENCES users (id),
+            FOREIGN KEY (document_id) REFERENCES documents (id)
+        )
+        """
+    )
+
+    conn.commit()
+
+
+def _count_logical_cards(topics: list) -> int:
+    group_ids = {card.get("group_id", card.get("id")) for topic in topics for card in topic.get("cards", [])}
+    return len(group_ids)
+
+
+def find_document_by_hash(conn: sqlite3.Connection, user_id: int, content_hash: str):
+    row = conn.execute(
+        "SELECT id FROM documents WHERE user_id = ? AND content_hash = ?",
+        (user_id, content_hash),
+    ).fetchone()
+    return row["id"] if row else None
+
+
+def create_document(
+    conn: sqlite3.Connection,
+    user_id: int,
+    title: str,
+    source_type: str,
+    layout: str,
+    content_hash: str,
+    topics: list,
+    warnings: list,
+) -> int:
+    card_count = _count_logical_cards(topics)
+    cursor = conn.execute(
+        """
+        INSERT INTO documents (user_id, title, source_type, layout, content_hash, card_count, last_studied_at)
+        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        """,
+        (user_id, title, source_type, layout, content_hash, card_count),
+    )
+    document_id = cursor.lastrowid
+
+    conn.execute(
+        "INSERT INTO document_cards (document_id, topics_json, warnings_json) VALUES (?, ?, ?)",
+        (document_id, json.dumps(topics), json.dumps(warnings or [])),
+    )
+    conn.execute(
+        "INSERT INTO document_position (user_id, document_id, last_card_index) VALUES (?, ?, 0)",
+        (user_id, document_id),
+    )
+    conn.commit()
+    return document_id
+
+
+def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int):
+    doc = conn.execute(
+        "SELECT * FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id)
+    ).fetchone()
+    if not doc:
+        return None
+
+    cards_row = conn.execute(
+        "SELECT topics_json, warnings_json, enhancement_json, quick_checks_json FROM document_cards WHERE document_id = ?",
+        (document_id,),
+    ).fetchone()
+    topics = json.loads(cards_row["topics_json"]) if cards_row else []
+    warnings = json.loads(cards_row["warnings_json"]) if cards_row else []
+    enhancement = json.loads(cards_row["enhancement_json"]) if cards_row else {}
+    quick_checks = json.loads(cards_row["quick_checks_json"]) if cards_row else {}
+
+    progress_rows = conn.execute(
+        "SELECT group_id, status, saved FROM card_progress WHERE user_id = ? AND document_id = ?",
+        (user_id, document_id),
+    ).fetchall()
+    progress_by_group = {row["group_id"]: {"status": row["status"], "saved": bool(row["saved"])} for row in progress_rows}
+
+    for topic in topics:
+        for card in topic.get("cards", []):
+            progress = progress_by_group.get(card.get("group_id"), {"status": None, "saved": False})
+            card["status"] = progress["status"]
+            card["saved"] = progress["saved"]
+
+            enhanced = enhancement.get(card.get("group_id"))
+            if enhanced:
+                part_index = min(card["part_number"], enhanced["total_parts"]) - 1
+                card["enhanced"] = {
+                    "title": enhanced["title"],
+                    "content": enhanced["parts"][part_index],
+                    "key_terms": enhanced["key_terms"],
+                    "example": enhanced["example"],
+                    "part_number": part_index + 1,
+                    "total_parts": enhanced["total_parts"],
+                }
+            else:
+                card["enhanced"] = None
+
+        topic["quick_check"] = quick_checks.get(topic["id"])
+
+    quiz_answers = get_quiz_answers(conn, user_id, document_id)
+
+    position_row = conn.execute(
+        "SELECT last_card_index FROM document_position WHERE user_id = ? AND document_id = ?",
+        (user_id, document_id),
+    ).fetchone()
+    last_card_index = position_row["last_card_index"] if position_row else 0
+
+    return {
+        "id": doc["id"],
+        "title": doc["title"],
+        "source_type": doc["source_type"],
+        "layout": doc["layout"],
+        "created_at": doc["created_at"],
+        "last_studied_at": doc["last_studied_at"],
+        "card_count": doc["card_count"],
+        "topics": topics,
+        "warnings": warnings,
+        "last_card_index": last_card_index,
+        "quiz_answers": quiz_answers,
+    }
+
+
+def list_documents(conn: sqlite3.Connection, user_id: int) -> list:
+    docs = conn.execute(
+        "SELECT * FROM documents WHERE user_id = ? ORDER BY COALESCE(last_studied_at, created_at) DESC",
+        (user_id,),
+    ).fetchall()
+
+    results = []
+    for doc in docs:
+        stats = conn.execute(
+            """
+            SELECT
+                SUM(CASE WHEN status = 'got_it' THEN 1 ELSE 0 END) AS understood,
+                SUM(CASE WHEN status = 'confused' THEN 1 ELSE 0 END) AS confused,
+                SUM(CASE WHEN saved = 1 THEN 1 ELSE 0 END) AS saved
+            FROM card_progress WHERE user_id = ? AND document_id = ?
+            """,
+            (user_id, doc["id"]),
+        ).fetchone()
+        quiz_stats = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS answered,
+                SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) AS correct
+            FROM quiz_answers WHERE user_id = ? AND document_id = ?
+            """,
+            (user_id, doc["id"]),
+        ).fetchone()
+        results.append(
+            {
+                "id": doc["id"],
+                "title": doc["title"],
+                "source_type": doc["source_type"],
+                "layout": doc["layout"],
+                "created_at": doc["created_at"],
+                "last_studied_at": doc["last_studied_at"],
+                "card_count": doc["card_count"],
+                "understood_count": stats["understood"] or 0,
+                "confused_count": stats["confused"] or 0,
+                "saved_count": stats["saved"] or 0,
+                "quiz_answered_count": quiz_stats["answered"] or 0,
+                "quiz_correct_count": quiz_stats["correct"] or 0,
+            }
+        )
+    return results
+
+
+def rename_document(conn: sqlite3.Connection, user_id: int, document_id: int, title: str) -> bool:
+    cursor = conn.execute(
+        "UPDATE documents SET title = ? WHERE id = ? AND user_id = ?", (title, document_id, user_id)
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def delete_document(conn: sqlite3.Connection, user_id: int, document_id: int) -> bool:
+    owned = conn.execute(
+        "SELECT id FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id)
+    ).fetchone()
+    if not owned:
+        return False
+
+    conn.execute("DELETE FROM card_progress WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    conn.execute("DELETE FROM document_position WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    conn.execute("DELETE FROM quiz_answers WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    conn.execute("DELETE FROM document_cards WHERE document_id = ?", (document_id,))
+    conn.execute("DELETE FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id))
+    conn.commit()
+    return True
+
+
+def reset_progress(conn: sqlite3.Connection, user_id: int, document_id: int) -> bool:
+    owned = conn.execute(
+        "SELECT id FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id)
+    ).fetchone()
+    if not owned:
+        return False
+
+    conn.execute("DELETE FROM card_progress WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    conn.execute("DELETE FROM quiz_answers WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    conn.execute(
+        """
+        INSERT INTO document_position (user_id, document_id, last_card_index, updated_at)
+        VALUES (?, ?, 0, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, document_id) DO UPDATE SET last_card_index = 0, updated_at = CURRENT_TIMESTAMP
+        """,
+        (user_id, document_id),
+    )
+    conn.commit()
+    return True
+
+
+def update_progress(
+    conn: sqlite3.Connection,
+    user_id: int,
+    document_id: int,
+    group_id: str,
+    status,
+    saved,
+    status_provided: bool,
+    saved_provided: bool,
+) -> dict:
+    existing = conn.execute(
+        "SELECT status, saved FROM card_progress WHERE user_id = ? AND document_id = ? AND group_id = ?",
+        (user_id, document_id, group_id),
+    ).fetchone()
+
+    new_status = status if status_provided else (existing["status"] if existing else None)
+    new_saved = bool(saved) if saved_provided else bool(existing["saved"]) if existing else False
+
+    conn.execute(
+        """
+        INSERT INTO card_progress (user_id, document_id, group_id, status, saved, updated_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, document_id, group_id)
+        DO UPDATE SET status = excluded.status, saved = excluded.saved, updated_at = CURRENT_TIMESTAMP
+        """,
+        (user_id, document_id, group_id, new_status, int(new_saved)),
+    )
+    conn.execute("UPDATE documents SET last_studied_at = CURRENT_TIMESTAMP WHERE id = ?", (document_id,))
+    conn.commit()
+    return {"group_id": group_id, "status": new_status, "saved": new_saved}
+
+
+def update_position(conn: sqlite3.Connection, user_id: int, document_id: int, last_card_index: int) -> None:
+    conn.execute(
+        """
+        INSERT INTO document_position (user_id, document_id, last_card_index, updated_at)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, document_id)
+        DO UPDATE SET last_card_index = excluded.last_card_index, updated_at = CURRENT_TIMESTAMP
+        """,
+        (user_id, document_id, last_card_index),
+    )
+    conn.execute("UPDATE documents SET last_studied_at = CURRENT_TIMESTAMP WHERE id = ?", (document_id,))
+    conn.commit()
+
+
+def is_document_owner(conn: sqlite3.Connection, user_id: int, document_id: int) -> bool:
+    row = conn.execute(
+        "SELECT id FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id)
+    ).fetchone()
+    return row is not None
+
+
+def get_quiz_answers(conn: sqlite3.Connection, user_id: int, document_id: int) -> dict:
+    """Returns {topic_id: [selected_index_or_None, ...]}, matching the shape the
+    player already keeps in memory, so a reload can restore it as-is."""
+    rows = conn.execute(
+        "SELECT topic_id, question_index, selected_index FROM quiz_answers WHERE user_id = ? AND document_id = ?",
+        (user_id, document_id),
+    ).fetchall()
+
+    by_topic: dict = {}
+    for row in rows:
+        by_topic.setdefault(row["topic_id"], {})[row["question_index"]] = row["selected_index"]
+
+    answers = {}
+    for topic_id, by_index in by_topic.items():
+        length = max(by_index.keys()) + 1
+        answers[topic_id] = [by_index.get(i) for i in range(length)]
+    return answers
+
+
+def save_quiz_answer(
+    conn: sqlite3.Connection, user_id: int, document_id: int, topic_id: str, question_index: int, selected_index: int
+):
+    """Validates the question exists and computes correctness server-side (the
+    student's answer must never be trusted blindly), then upserts it. Returns
+    {"correct": bool}, or None if the topic/question doesn't exist."""
+    cards_row = conn.execute(
+        "SELECT quick_checks_json FROM document_cards WHERE document_id = ?", (document_id,)
+    ).fetchone()
+    questions = json.loads(cards_row["quick_checks_json"]).get(topic_id) if cards_row else None
+    if not questions or not (0 <= question_index < len(questions)):
+        return None
+
+    is_correct = selected_index == questions[question_index]["correct_index"]
+    conn.execute(
+        """
+        INSERT INTO quiz_answers (user_id, document_id, topic_id, question_index, selected_index, is_correct, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, document_id, topic_id, question_index)
+        DO UPDATE SET selected_index = excluded.selected_index, is_correct = excluded.is_correct, updated_at = CURRENT_TIMESTAMP
+        """,
+        (user_id, document_id, topic_id, question_index, selected_index, int(is_correct)),
+    )
+    conn.commit()
+    return {"correct": is_correct}
+
+
+# --- LLM layer (step 5) -----------------------------------------------------
+
+
+def load_raw_topics(conn: sqlite3.Connection, document_id: int):
+    """Topics with no progress/enhancement overlay — what the background
+    enhancement job reads; it works on the source content, not a per-user view."""
+    row = conn.execute(
+        "SELECT topics_json FROM document_cards WHERE document_id = ?", (document_id,)
+    ).fetchone()
+    return json.loads(row["topics_json"]) if row else None
+
+
+def load_enhancement_state(conn: sqlite3.Connection, document_id: int):
+    row = conn.execute(
+        "SELECT enhancement_json, quick_checks_json FROM document_cards WHERE document_id = ?",
+        (document_id,),
+    ).fetchone()
+    if not row:
+        return {}, {}
+    return json.loads(row["enhancement_json"]), json.loads(row["quick_checks_json"])
+
+
+def save_enhancement_state(conn: sqlite3.Connection, document_id: int, enhancement: dict, quick_checks: dict) -> None:
+    conn.execute(
+        "UPDATE document_cards SET enhancement_json = ?, quick_checks_json = ? WHERE document_id = ?",
+        (json.dumps(enhancement), json.dumps(quick_checks), document_id),
+    )
+    conn.commit()
+
+
+def find_card_by_group_id(conn: sqlite3.Connection, document_id: int, group_id: str):
+    """Returns {"title": ..., "parts": [card, ...]} for every stored part sharing
+    this group_id, or None if the group doesn't exist in this document."""
+    topics = load_raw_topics(conn, document_id)
+    if topics is None:
+        return None
+    parts = [
+        card
+        for topic in topics
+        for card in topic.get("cards", [])
+        if card.get("group_id") == group_id
+    ]
+    if not parts:
+        return None
+    parts.sort(key=lambda c: c["part_number"])
+    return {"title": parts[0]["title"], "parts": parts}
+
+
+def get_cached_explain_simpler(conn: sqlite3.Connection, document_id: int, group_id: str, level: int):
+    row = conn.execute(
+        "SELECT explain_simpler_json FROM document_cards WHERE document_id = ?", (document_id,)
+    ).fetchone()
+    if not row:
+        return None
+    cache = json.loads(row["explain_simpler_json"])
+    return cache.get(f"{group_id}:{level}")
+
+
+def save_explain_simpler(conn: sqlite3.Connection, document_id: int, group_id: str, level: int, data: dict) -> None:
+    row = conn.execute(
+        "SELECT explain_simpler_json FROM document_cards WHERE document_id = ?", (document_id,)
+    ).fetchone()
+    cache = json.loads(row["explain_simpler_json"]) if row else {}
+    cache[f"{group_id}:{level}"] = data
+    conn.execute(
+        "UPDATE document_cards SET explain_simpler_json = ? WHERE document_id = ?",
+        (json.dumps(cache), document_id),
+    )
+    conn.commit()
+
+
+def get_user_settings(conn: sqlite3.Connection, user_id: int) -> dict:
+    row = conn.execute("SELECT ai_consent FROM user_settings WHERE user_id = ?", (user_id,)).fetchone()
+    return {"ai_consent": row["ai_consent"] if row else None}
+
+
+def set_user_settings(conn: sqlite3.Connection, user_id: int, ai_consent: str) -> dict:
+    conn.execute(
+        """
+        INSERT INTO user_settings (user_id, ai_consent, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id) DO UPDATE SET ai_consent = excluded.ai_consent, updated_at = CURRENT_TIMESTAMP
+        """,
+        (user_id, ai_consent),
+    )
+    conn.commit()
+    return {"ai_consent": ai_consent}

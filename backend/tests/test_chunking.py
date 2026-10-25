@@ -1,0 +1,539 @@
+import io
+
+from pptx import Presentation
+from pptx.util import Inches
+
+from chunking import chunk_extracted, chunk_pasted_text
+from chunking.pagination import paginate_card
+from chunking.text_utils import split_sentences
+from extraction import extract_document
+
+# ---------------------------------------------------------------------------
+# Slide deck fixtures
+# ---------------------------------------------------------------------------
+
+
+def _pptx_bytes(prs: Presentation) -> bytes:
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def build_deck_with_sections() -> bytes:
+    prs = Presentation()
+
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    title_slide.shapes.title.text = "Intro to Neural Networks"
+
+    agenda = prs.slides.add_slide(prs.slide_layouts[1])
+    agenda.shapes.title.text = "Agenda"
+    agenda.placeholders[1].text_frame.text = "Overview of today's talk"
+
+    section1 = prs.slides.add_slide(prs.slide_layouts[5])
+    section1.shapes.title.text = "Section 1: Basics"
+
+    neurons = prs.slides.add_slide(prs.slide_layouts[1])
+    neurons.shapes.title.text = "Neurons"
+    neurons.placeholders[1].text_frame.text = "A neuron receives input and produces output"
+
+    neurons_cont = prs.slides.add_slide(prs.slide_layouts[1])
+    neurons_cont.shapes.title.text = "Neurons (cont.)"
+    neurons_cont.placeholders[1].text_frame.text = "Weights determine signal strength"
+
+    section2 = prs.slides.add_slide(prs.slide_layouts[5])
+    section2.shapes.title.text = "Section 2: Training"
+
+    untitled = prs.slides.add_slide(prs.slide_layouts[6])
+    textbox = untitled.shapes.add_textbox(0, 0, 100, 100)
+    textbox.text_frame.text = "Gradient descent updates weights iteratively over many steps"
+
+    thanks = prs.slides.add_slide(prs.slide_layouts[0])
+    thanks.shapes.title.text = "Thank You!"
+
+    return _pptx_bytes(prs)
+
+
+def build_deck_without_sections() -> bytes:
+    prs = Presentation()
+
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    title_slide.shapes.title.text = "Study Skills"
+
+    tips = prs.slides.add_slide(prs.slide_layouts[1])
+    tips.shapes.title.text = "Active Recall"
+    tips.placeholders[1].text_frame.text = "Testing yourself beats re-reading notes"
+
+    tips2 = prs.slides.add_slide(prs.slide_layouts[1])
+    tips2.shapes.title.text = "Spaced Repetition"
+    tips2.placeholders[1].text_frame.text = "Review material at increasing intervals"
+
+    return _pptx_bytes(prs)
+
+
+# ---------------------------------------------------------------------------
+# Slide chunking
+# ---------------------------------------------------------------------------
+
+
+def test_slide_deck_with_sections_produces_topic_boundaries():
+    extracted = extract_document(build_deck_with_sections(), "nn.pptx")
+    result = chunk_extracted(extracted)
+
+    topic_titles = [t["title"] for t in result["topics"]]
+    assert topic_titles == ["Section 1: Basics", "Section 2: Training"]
+
+
+def test_deck_without_sections_uses_single_document_topic():
+    extracted = extract_document(build_deck_without_sections(), "study.pptx")
+    result = chunk_extracted(extracted)
+
+    assert len(result["topics"]) == 1
+    assert result["topics"][0]["title"] == "Study Skills"
+    card_titles = [c["title"] for c in result["topics"][0]["cards"]]
+    assert card_titles == ["Active Recall", "Spaced Repetition"]
+
+
+def test_same_title_cont_slides_merge_into_one_card():
+    extracted = extract_document(build_deck_with_sections(), "nn.pptx")
+    result = chunk_extracted(extracted)
+
+    basics_cards = result["topics"][0]["cards"]
+    assert len(basics_cards) == 1
+    assert basics_cards[0]["title"] == "Neurons"
+    bullet_texts = [b["text"] for b in basics_cards[0]["content"] if b["type"] == "list_item"]
+    assert bullet_texts == [
+        "A neuron receives input and produces output",
+        "Weights determine signal strength",
+    ]
+
+
+def test_thank_you_and_agenda_slides_are_skipped():
+    extracted = extract_document(build_deck_with_sections(), "nn.pptx")
+    result = chunk_extracted(extracted)
+
+    all_titles = [c["title"] for t in result["topics"] for c in t["cards"]]
+    assert "Thank You!" not in all_titles
+    assert "Agenda" not in all_titles
+    assert not any("agenda" in title.lower() or "overview" in title.lower() for title in all_titles)
+
+
+def test_untitled_slide_gets_generated_fallback_title():
+    extracted = extract_document(build_deck_with_sections(), "nn.pptx")
+    result = chunk_extracted(extracted)
+
+    training_cards = result["topics"][1]["cards"]
+    assert len(training_cards) == 1
+    assert training_cards[0]["title_source"] == "generated_fallback"
+    assert training_cards[0]["title"].startswith("Gradient descent")
+
+
+# ---------------------------------------------------------------------------
+# Document chunking
+# ---------------------------------------------------------------------------
+
+
+def test_document_with_h1_h2_maps_to_topics_and_cards():
+    text = (
+        "# Cell Biology\n\n"
+        "## Organelles\n\n"
+        "Every cell contains several key organelles that carry out specific jobs for the cell, "
+        "including energy production, protein synthesis, and waste processing, each handled by a "
+        "dedicated structure working continuously inside the cell every single day without rest or pause.\n\n"
+        "## Membranes\n\n"
+        "The cell membrane controls what enters and leaves the cell at all times, acting as a "
+        "selective barrier that lets nutrients in, keeps waste out, and maintains the delicate "
+        "internal balance the cell depends on to function properly every single day of its life.\n"
+    )
+    result = chunk_pasted_text(text)
+
+    assert len(result["topics"]) == 1
+    topic = result["topics"][0]
+    assert topic["title"] == "Cell Biology"
+    card_titles = [c["title"] for c in topic["cards"]]
+    assert card_titles == ["Organelles", "Membranes"]
+    assert all(c["title_source"] == "heading" for c in topic["cards"])
+
+
+def test_oversized_section_splits_into_continuation_parts_with_shared_title():
+    body = "\n\n".join(
+        f"This is sentence group {i} with some extra filler words to pad it out nicely for "
+        "testing split behavior here today in detail."
+        for i in range(1, 11)
+    )
+    text = f"# Doc Title\n\n## Backpropagation\n\n{body}"
+    result = chunk_pasted_text(text)
+
+    cards = result["topics"][0]["cards"]
+    assert len(cards) >= 2
+    # same clean title on every part — no "(part N of M)" suffix anymore
+    assert all(c["title"] == "Backpropagation" for c in cards)
+    assert all(c["title_source"] == "heading" for c in cards)
+    assert [c["part_number"] for c in cards] == list(range(1, len(cards) + 1))
+    assert all(c["total_parts"] == len(cards) for c in cards)
+    assert len({c["group_id"] for c in cards}) == 1
+    assert all(c["word_count"] <= 100 for c in cards)  # some headroom over the 80-word target
+
+
+def test_undersized_section_merges_forward_and_keeps_next_heading_title():
+    text = (
+        "# Doc Title\n\n"
+        "## Intro\n\n"
+        "Short intro line.\n\n"
+        "## Real Section\n\n"
+        "This section has enough real content in it to clear the forty word minimum on its own, "
+        "with a bit of extra padding added here so the total comfortably clears that bar for the test.\n"
+    )
+    result = chunk_pasted_text(text)
+
+    cards = result["topics"][0]["cards"]
+    assert len(cards) == 1
+    assert cards[0]["title"] == "Real Section"
+    assert "Short intro line." in [b["text"] for b in cards[0]["content"]]
+
+
+def test_no_heading_document_uses_single_topic_and_size_based_cards():
+    paras = "\n\n".join(
+        f"This is paragraph number {i} with some extra filler words to pad it out nicely for "
+        "testing split behavior here today."
+        for i in range(1, 11)
+    )
+    result = chunk_pasted_text(paras)
+
+    assert len(result["topics"]) == 1
+    cards = result["topics"][0]["cards"]
+    assert len(cards) >= 2
+    assert all(c["title_source"] == "generated_fallback" for c in cards)
+    assert all(c["word_count"] <= 150 for c in cards)
+
+
+# ---------------------------------------------------------------------------
+# Abbreviation-safe sentence splitting
+# ---------------------------------------------------------------------------
+
+
+def test_sentence_split_does_not_break_on_abbreviations_or_decimals():
+    text = (
+        "Dr. Smith met J. R. R. Tolkien at 3.14 pm. "
+        "He discussed Fig. 2 and e.g. other topics. "
+        "It was a great talk!"
+    )
+    sentences = split_sentences(text)
+    assert sentences == [
+        "Dr. Smith met J. R. R. Tolkien at 3.14 pm.",
+        "He discussed Fig. 2 and e.g. other topics.",
+        "It was a great talk!",
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Safety: unreadable content never becomes cards
+# ---------------------------------------------------------------------------
+
+
+def test_unreadable_content_raises_instead_of_producing_cards():
+    from extraction import ExtractionError
+
+    garbled = "# ���\n\n" + "".join(chr(0x2580 + (i % 20)) for i in range(400))
+    try:
+        chunk_pasted_text(garbled)
+        raised = False
+    except ExtractionError as error:
+        raised = True
+        assert error.code == "unreadable_content"
+    assert raised
+
+
+# ---------------------------------------------------------------------------
+# Template-name metadata titles (Canva etc.) must never win over real content
+# ---------------------------------------------------------------------------
+
+
+def test_template_metadata_title_ignored_in_favor_of_title_slide():
+    prs = Presentation()
+    prs.core_properties.title = "Blue Modern Illustrative Computer Software Presentation"
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    title_slide.shapes.title.text = "Software UI Design Fundamentals"
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "Intro"
+    slide.placeholders[1].text_frame.text = "Some real lecture content goes here for the student."
+
+    extracted = extract_document(_pptx_bytes(prs), "deck.pptx")
+    assert extracted["title"] == "Software UI Design Fundamentals"
+
+
+def _untitled_slide_deck() -> Presentation:
+    # A blank layout has no title placeholder at all, so `first_slide_title`
+    # stays empty — this is what genuinely exercises the metadata/filename fallback.
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+    box.text_frame.text = "Some real lecture content goes here for the student."
+    return prs
+
+
+def test_template_metadata_title_ignored_falls_back_to_filename_without_title_slide():
+    prs = _untitled_slide_deck()
+    prs.core_properties.title = "Minimalist Business Deck Template"
+
+    extracted = extract_document(_pptx_bytes(prs), "quarterly_review.pptx")
+    assert extracted["title"] == "quarterly review"
+
+
+def test_non_template_metadata_title_is_still_used_when_no_better_signal_exists():
+    prs = _untitled_slide_deck()
+    prs.core_properties.title = "Organic Chemistry Lecture 5"
+
+    extracted = extract_document(_pptx_bytes(prs), "deck.pptx")
+    # No title slide in this deck, so the (non-template-looking) metadata title wins
+    # over a generic filename.
+    assert extracted["title"] == "Organic Chemistry Lecture 5"
+
+
+# ---------------------------------------------------------------------------
+# Duplicate / title-echo block removal
+# ---------------------------------------------------------------------------
+
+
+def _build_duplicate_text_deck() -> bytes:
+    prs = Presentation()
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    title_slide.shapes.title.text = "UI Design"
+
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "Software UI Design"
+    body = slide.placeholders[1].text_frame
+    body.text = "Software UI design"  # echoes the slide title -> dropped
+    for line in ["Consistency matters", "Consistency matters", "Keep it simple"]:
+        p = body.add_paragraph()
+        p.text = line
+    return _pptx_bytes(prs)
+
+
+def test_title_echo_block_is_dropped():
+    extracted = extract_document(_build_duplicate_text_deck(), "deck.pptx")
+    result = chunk_extracted(extracted)
+    card = result["topics"][0]["cards"][0]
+    texts = [b["text"] for b in card["content"] if b["type"] != "notes"]
+    assert "Software UI design" not in texts
+    assert "Software UI Design" not in texts
+
+
+def test_exact_duplicate_block_is_dropped_keeping_first():
+    extracted = extract_document(_build_duplicate_text_deck(), "deck.pptx")
+    result = chunk_extracted(extracted)
+    card = result["topics"][0]["cards"][0]
+    texts = [b["text"] for b in card["content"] if b["type"] != "notes"]
+    assert texts.count("Consistency matters") == 1
+    assert "Keep it simple" in texts
+
+
+# ---------------------------------------------------------------------------
+# Subheading (short label) detection
+# ---------------------------------------------------------------------------
+
+
+def test_short_labels_become_subheadings():
+    prs = Presentation()
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    title_slide.shapes.title.text = "UI Design"
+
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "Software UI Design"
+    body = slide.placeholders[1].text_frame
+    body.text = "Definition"
+    for line in [
+        "Software UI design is the practice of designing interfaces that are easy to use.",
+        "Goal",
+        "Make the interface intuitive and accessible for every student who uses it daily.",
+    ]:
+        p = body.add_paragraph()
+        p.text = line
+
+    extracted = extract_document(_pptx_bytes(prs), "deck.pptx")
+    result = chunk_extracted(extracted)
+    card = result["topics"][0]["cards"][0]
+    types_by_text = {b["text"]: b["type"] for b in card["content"] if b["type"] != "notes"}
+    assert types_by_text["Definition"] == "subheading"
+    assert types_by_text["Goal"] == "subheading"
+    assert types_by_text[
+        "Software UI design is the practice of designing interfaces that are easy to use."
+    ] == "list_item"
+
+
+def test_short_sentence_like_line_is_not_mistaken_for_a_subheading():
+    # Ends in punctuation and isn't a short label — must stay a normal list item.
+    prs = Presentation()
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    title_slide.shapes.title.text = "UI Design"
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "Software UI Design"
+    body = slide.placeholders[1].text_frame
+    body.text = "It works."
+    p = body.add_paragraph()
+    p.text = "A longer explanation follows this short sentence to give it some real content."
+
+    extracted = extract_document(_pptx_bytes(prs), "deck.pptx")
+    result = chunk_extracted(extracted)
+    card = result["topics"][0]["cards"][0]
+    types_by_text = {b["text"]: b["type"] for b in card["content"] if b["type"] != "notes"}
+    assert types_by_text["It works."] == "list_item"
+
+
+# ---------------------------------------------------------------------------
+# Pagination: subheading pairing, sub-bullets, balance, sentence-safety, tables
+# ---------------------------------------------------------------------------
+
+
+def _long(words: int, prefix: str = "word") -> str:
+    return " ".join(f"{prefix}{i}" for i in range(words)) + "."
+
+
+def test_subheading_never_separated_from_its_content_across_parts():
+    content = []
+    for label in ["Definition", "Goal", "Example", "Key idea", "Summary"]:
+        content.append({"type": "list_item", "level": 0, "text": label})
+        content.append({"type": "list_item", "level": 0, "text": _long(14)})
+    from chunking.blocks import detect_subheadings
+
+    content = detect_subheadings(content)
+    parts = paginate_card(content, max_weight=30)
+
+    assert len(parts) > 1
+    for part in parts:
+        for i, block in enumerate(part):
+            if block["type"] == "subheading":
+                assert i + 1 < len(part), "a subheading landed as the last block in its part"
+
+
+def test_sub_bullets_stay_with_parent_bullet_when_split():
+    content = [
+        {"type": "list_item", "level": 0, "text": _long(10, "a")},
+        {"type": "list_item", "level": 1, "text": _long(6, "b")},
+        {"type": "list_item", "level": 1, "text": _long(6, "c")},
+        {"type": "list_item", "level": 0, "text": _long(10, "d")},
+        {"type": "list_item", "level": 0, "text": _long(10, "e")},
+    ]
+    parts = paginate_card(content, max_weight=20)
+
+    assert len(parts) > 1
+    for part in parts:
+        for i, block in enumerate(part):
+            if block["type"] == "list_item" and block["level"] == 0 and block["text"].startswith("a0"):
+                # the parent at level 0 starting with "a0..." must be followed in the
+                # SAME part by both of its level-1 sub-bullets
+                assert part[i + 1]["level"] == 1
+                assert part[i + 2]["level"] == 1
+
+
+def test_balanced_parts_have_no_tiny_leftover():
+    content = [{"type": "paragraph", "text": _long(20)} for _ in range(5)]  # ~100 weight total
+    parts = paginate_card(content, max_weight=30)
+
+    weights_approx = [sum(len(b["text"].split()) for b in part) for part in parts]
+    assert len(parts) >= 2
+    # no part should be a tiny sliver compared to the rest
+    assert min(weights_approx) >= max(weights_approx) * 0.3
+
+
+def test_split_never_breaks_mid_sentence_even_with_abbreviations():
+    text = (
+        "Dr. Smith studies J. R. R. Tolkien at 3.14 scale models. "
+        "He also covers Fig. 2 and e.g. other diagrams in detail during lecture. "
+        "Students find this fascinating and take many notes about it every single week. "
+        "The final exam will cover all of this material in careful depth and detail."
+    )
+    content = [{"type": "paragraph", "text": text}]
+    parts = paginate_card(content, max_weight=20)
+
+    assert len(parts) > 1
+    for part in parts:
+        for block in part:
+            stripped = block["text"].strip()
+            assert stripped[-1] in ".!?", f"part did not end on a real sentence boundary: {stripped!r}"
+            assert "Dr." not in stripped or "Dr. Smith" in stripped  # never split right after "Dr."
+
+
+def test_oversized_table_splits_by_rows_and_repeats_header():
+    header = ["Term", "Definition"]
+    rows = [header] + [[f"term{i}", _long(8)] for i in range(10)]
+    content = [{"type": "table", "rows": rows}]
+    parts = paginate_card(content, max_weight=30)
+
+    assert len(parts) > 1
+    for part in parts:
+        table_block = part[0]
+        assert table_block["type"] == "table"
+        assert table_block["rows"][0] == header
+
+
+# ---------------------------------------------------------------------------
+# Realistic Canva-style deck end to end
+# ---------------------------------------------------------------------------
+
+
+def _build_canva_style_deck() -> bytes:
+    prs = Presentation()
+    prs.core_properties.title = "Blue Modern Illustrative Computer Software Presentation"
+
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    title_slide.shapes.title.text = "Software UI Design Fundamentals"
+
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "Software UI Design"
+    body = slide.placeholders[1].text_frame
+    body.text = "Software UI design"  # title-echo duplicate text box
+
+    lines = [
+        "Definition",
+        "Software UI design is the practice of designing interfaces that are easy and "
+        "pleasant for people to use every day.",
+        "Goal",
+        "Make the interface intuitive, accessible, and visually consistent across every "
+        "device a student might use.",
+        "Example",
+        "A mobile banking app that uses large buttons and clear icons for every single "
+        "important action a user takes.",
+        "Consistency matters",
+        "Consistency matters",
+        "Key idea",
+        "Good UI design reduces the amount of thinking a user has to do before they can "
+        "act, which builds trust over time.",
+    ]
+    for line in lines:
+        p = body.add_paragraph()
+        p.text = line
+
+    extra_box = slide.shapes.add_textbox(Inches(1), Inches(5), Inches(4), Inches(1))
+    extra_box.text_frame.text = "Software UI Design"
+
+    thanks = prs.slides.add_slide(prs.slide_layouts[0])
+    thanks.shapes.title.text = "Thank You!"
+
+    return _pptx_bytes(prs)
+
+
+def test_canva_style_deck_end_to_end():
+    extracted = extract_document(_build_canva_style_deck(), "ui_design.pptx")
+    assert extracted["title"] == "Software UI Design Fundamentals"  # not the template metadata
+
+    result = chunk_extracted(extracted)
+    cards = result["topics"][0]["cards"]
+
+    assert len(cards) >= 2  # content was long enough to need continuation parts
+    assert all(c["title"] == "Software UI Design" for c in cards)
+    assert len({c["group_id"] for c in cards}) == 1
+    assert [c["part_number"] for c in cards] == list(range(1, len(cards) + 1))
+    assert all(c["total_parts"] == len(cards) for c in cards)
+
+    all_texts = [b["text"] for c in cards for b in c["content"] if b["type"] != "notes"]
+    assert all_texts.count("Software UI design") == 0  # title-echo dropped everywhere
+    assert all_texts.count("Consistency matters") == 1  # exact duplicate collapsed
+
+    all_types = [b["type"] for c in cards for b in c["content"]]
+    assert "subheading" in all_types
+
+    # no subheading was left dangling alone at the end of a part
+    for c in cards:
+        for i, block in enumerate(c["content"]):
+            if block["type"] == "subheading":
+                assert i + 1 < len(c["content"])

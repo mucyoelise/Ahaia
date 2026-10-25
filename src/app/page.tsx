@@ -14,19 +14,21 @@ import {
   HiOutlineChartBar, 
   HiOutlineBolt 
 } from 'react-icons/hi2';
-import { 
-  FiTrendingUp, 
-  FiClock, 
-  FiBookOpen, 
-  FiUploadCloud, 
-  FiLayers, 
-  FiPlay, 
-  FiArrowRight, 
-  FiCheck, 
-  FiRefreshCw 
+import {
+  FiTrendingUp,
+  FiClock,
+  FiBookOpen,
+  FiUploadCloud,
+  FiLayers,
+  FiPlay,
+  FiArrowRight,
+  FiCheck,
+  FiRefreshCw,
+  FiAlertTriangle,
+  FiAlertCircle,
 } from 'react-icons/fi';
 import { useAuthStore } from './store/useAuthStore';
-import { useReelStore } from './store/useReelStore';
+import { useReelStore, topicColor, ChunkResponse, SavedDocumentDetail } from './store/useReelStore';
 import ReelPlayer from './components/reels/ReelPlayer';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
@@ -71,20 +73,116 @@ const SAMPLE_LESSONS = [
 export default function HomePage() {
   const router = useRouter();
   const { user, token, hydrated, logout } = useAuthStore();
-  const { 
-    inputContent, 
-    setInputContent, 
-    generateReels, 
-    reels, 
-    resetReels 
+  const {
+    inputContent,
+    setInputContent,
+    topics: studyTopics,
+    warnings: chunkWarnings,
+    isPlayerOpen,
+    aiAvailable,
+    aiConsent,
+    loadFreshChunk,
+    attachSavedDocumentId,
+    loadSavedDocument,
+    clearChunkedDocument,
+    startPlayer,
+    startFromTopic,
+    setAiAvailable,
+    setAiConsent,
   } = useReelStore();
 
   const [topics, setTopics] = useState<TopicMastery[]>([]);
   const [attempts, setAttempts] = useState<UserAttempt[]>([]);
   const [loadingStats, setLoadingStats] = useState(true);
   const [uploadFileName, setUploadFileName] = useState<string | null>(null);
+  const [isChunking, setIsChunking] = useState(false);
+  const [chunkError, setChunkError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'upload' | 'text'>('upload');
+  const [showLoginReminder, setShowLoginReminder] = useState(false);
+  const [duplicatePrompt, setDuplicatePrompt] = useState<{
+    freshChunk: ChunkResponse;
+    existing: SavedDocumentDetail;
+  } | null>(null);
+  const [pendingEnhanceDocumentId, setPendingEnhanceDocumentId] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // AI availability (is a provider configured at all) and this student's own
+  // consent choice — fetched once so we know whether to ever mention AI features.
+  useEffect(() => {
+    if (!hydrated) return;
+    fetch(`${API_URL}/api/ai/status`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (body) setAiAvailable(body.available);
+      })
+      .catch(() => {});
+  }, [hydrated, setAiAvailable]);
+
+  useEffect(() => {
+    if (!token) return;
+    fetch(`${API_URL}/api/me/settings`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (body) setAiConsent(body.ai_consent);
+      })
+      .catch(() => {});
+  }, [token, setAiConsent]);
+
+  // Called every time a document is saved/resumed — decides whether to kick off
+  // AI enhancement now, ask for consent first, or do nothing (declined/unavailable).
+  const handleDocumentSaved = (documentId: number) => {
+    if (!aiAvailable || !token) return;
+    if (aiConsent === 'accepted') {
+      fetch(`${API_URL}/api/documents/${documentId}/enhance`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    } else if (aiConsent === null) {
+      setPendingEnhanceDocumentId(documentId);
+    }
+  };
+
+  const handleAcceptAiConsent = async () => {
+    if (!token) return;
+    try {
+      await fetch(`${API_URL}/api/me/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ai_consent: 'accepted' }),
+      });
+    } catch {
+      // if this fails, we still try the enhance call below — worst case it 403s
+      // and nothing is simplified this time, which is a safe failure direction
+    }
+    setAiConsent('accepted');
+    if (pendingEnhanceDocumentId !== null) {
+      fetch(`${API_URL}/api/documents/${pendingEnhanceDocumentId}/enhance`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+    setPendingEnhanceDocumentId(null);
+  };
+
+  const handleDeclineAiConsent = async () => {
+    if (!token) return;
+    try {
+      await fetch(`${API_URL}/api/me/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ai_consent: 'declined' }),
+      });
+    } catch {
+      // nothing more to do — declining is the safe default if this fails too
+    }
+    setAiConsent('declined');
+    setPendingEnhanceDocumentId(null);
+  };
+
+  const totalCardCount = useMemo(
+    () => studyTopics.reduce((sum, t) => sum + t.cards.length, 0),
+    [studyTopics]
+  );
 
   // Fetch learning data & stats
   useEffect(() => {
@@ -179,34 +277,142 @@ export default function HomePage() {
     }));
   }, [attempts]);
 
-  // Chunks Preview Calculation
-  const chunksPreview = useMemo(() => {
-    if (!inputContent.trim()) return [];
-    return inputContent
-      .split(/(?<=[.!?])\s+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-  }, [inputContent]);
+  // After a successful chunk, logged-in students get it saved automatically so
+  // progress has something to attach to. Logged-out students can still study —
+  // we just show a gentle reminder instead of failing or losing the session.
+  const saveChunkResult = async (body: ChunkResponse) => {
+    loadFreshChunk(body);
 
-  // Handle File Upload (.txt, .md, .json, notes)
-  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    if (!token) {
+      setShowLoginReminder(true);
+      return;
+    }
+
+    try {
+      const response = await fetch(`${API_URL}/api/documents`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          title: body.document.title,
+          source_type: body.document.source_type,
+          layout: body.document.layout,
+          content_hash: body.content_hash,
+          topics: body.topics,
+          warnings: body.warnings,
+        }),
+      });
+      const saveBody = await response.json();
+      if (!response.ok) return; // saving failed quietly — studying still works this session
+
+      if (saveBody.duplicate) {
+        setDuplicatePrompt({ freshChunk: body, existing: saveBody.document });
+      } else {
+        attachSavedDocumentId(saveBody.document.id);
+        handleDocumentSaved(saveBody.document.id);
+      }
+    } catch {
+      // Network hiccup while saving — the student can keep studying regardless.
+    }
+  };
+
+  // Every supported file type — including .pdf/.pptx/.docx/.ppt/.doc — is sent to the
+  // backend's /api/documents/chunk, which extracts real structure AND turns it into
+  // study cards in one step (backend/extraction + backend/chunking). There is no local
+  // fallback: if the backend call fails, we show the error and stop — reading .pdf/.pptx/
+  // .docx bytes as text client-side (the old behavior) produces unreadable garbage, and
+  // students must never see that silently.
+  const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     setUploadFileName(file.name);
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const text = event.target?.result as string;
-      if (text) {
-        setInputContent(text);
+    setChunkError(null);
+    setShowLoginReminder(false);
+    clearChunkedDocument();
+    setIsChunking(true);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+
+      const response = await fetch(`${API_URL}/api/documents/chunk`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      const body = await response.json();
+
+      if (!response.ok) {
+        setUploadFileName(null);
+        setChunkError(body?.error?.message || 'Something went wrong while reading your file.');
+        return;
       }
-    };
-    reader.readAsText(file);
+
+      await saveChunkResult(body);
+    } catch {
+      setUploadFileName(null);
+      setChunkError('Could not reach the server. Check your connection and try again.');
+    } finally {
+      setIsChunking(false);
+      e.target.value = ''; // allow re-selecting the same file after a failure
+    }
   };
 
-  const handleLaunchReels = () => {
+  // Pasted/typed notes go through the exact same backend chunker (treated as markdown),
+  // not a separate client-side splitter — there is only one chunking implementation.
+  const handleGenerateFromText = async () => {
     if (!inputContent.trim()) return;
-    generateReels();
+
+    setChunkError(null);
+    setShowLoginReminder(false);
+    clearChunkedDocument();
+    setIsChunking(true);
+
+    try {
+      const response = await fetch(`${API_URL}/api/documents/chunk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: inputContent }),
+      });
+
+      const body = await response.json();
+
+      if (!response.ok) {
+        setChunkError(body?.error?.message || 'Something went wrong while preparing your cards.');
+        return;
+      }
+
+      await saveChunkResult(body);
+    } catch {
+      setChunkError('Could not reach the server. Check your connection and try again.');
+    } finally {
+      setIsChunking(false);
+    }
+  };
+
+  const handleContinueExisting = () => {
+    if (!duplicatePrompt) return;
+    loadSavedDocument(duplicatePrompt.existing);
+    handleDocumentSaved(duplicatePrompt.existing.id);
+    setDuplicatePrompt(null);
+  };
+
+  const handleStartFresh = async () => {
+    if (!duplicatePrompt || !token) return;
+    const { existing, freshChunk } = duplicatePrompt;
+    try {
+      await fetch(`${API_URL}/api/documents/${existing.id}/reset`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      // If the reset call fails, the student can still study — progress on the
+      // server just won't reflect "fresh" until they try again.
+    }
+    loadFreshChunk(freshChunk);
+    attachSavedDocumentId(existing.id);
+    handleDocumentSaved(existing.id);
+    setDuplicatePrompt(null);
   };
 
   const handleLogout = () => {
@@ -258,6 +464,9 @@ export default function HomePage() {
             <a href="#chunker-studio" className="px-3 py-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
               Document Studio
             </a>
+            <Link href="/library" className="px-3 py-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
+              My Materials
+            </Link>
           </nav>
 
           {/* User Profile / Auth State */}
@@ -572,6 +781,9 @@ export default function HomePage() {
                   onClick={() => {
                     setInputContent(sample.content);
                     setUploadFileName(sample.title);
+                    setActiveTab('text');
+                    clearChunkedDocument();
+                    setChunkError(null);
                   }}
                   className="px-2.5 py-1 rounded-lg text-xs bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
                 >
@@ -618,27 +830,70 @@ export default function HomePage() {
 
                 {activeTab === 'upload' ? (
                   <div
-                    onClick={() => fileInputRef.current?.click()}
-                    className="border-2 border-dashed border-slate-700 hover:border-blue-500/60 rounded-2xl p-8 flex flex-col items-center justify-center text-center cursor-pointer bg-[#0e1628]/60 hover:bg-[#0e1628] transition-all group"
+                    onClick={() => !isChunking && fileInputRef.current?.click()}
+                    className={`border-2 border-dashed rounded-2xl p-8 flex flex-col items-center justify-center text-center bg-[#0e1628]/60 transition-all group ${
+                      isChunking
+                        ? 'border-slate-700 cursor-wait opacity-80'
+                        : 'border-slate-700 hover:border-blue-500/60 hover:bg-[#0e1628] cursor-pointer'
+                    }`}
                   >
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept=".txt,.md,.json,.pdf,.doc"
+                      accept=".pdf,.pptx,.ppt,.docx,.doc,.txt,.md"
                       onChange={handleFileUpload}
+                      disabled={isChunking}
                       className="hidden"
                     />
                     <div className="w-14 h-14 rounded-2xl bg-blue-600/10 border border-blue-500/30 flex items-center justify-center text-sky-400 group-hover:scale-110 transition-transform mb-3">
-                      <FiUploadCloud className="w-7 h-7" />
+                      {isChunking ? (
+                        <FiRefreshCw className="w-7 h-7 animate-spin" />
+                      ) : (
+                        <FiUploadCloud className="w-7 h-7" />
+                      )}
                     </div>
                     <p className="text-sm font-semibold text-white">
-                      {uploadFileName ? `Loaded: ${uploadFileName}` : 'Drop document here or click to browse'}
+                      {isChunking
+                        ? 'Reading your file...'
+                        : uploadFileName
+                          ? `Loaded: ${uploadFileName}`
+                          : 'Drop document here or click to browse'}
                     </p>
                     <p className="text-xs text-slate-400 mt-1 max-w-sm">
-                      Supports Text files (.txt, .md, .json, source files, notes). Auto-extracts semantic chunks for reel generation.
+                      Supports PDF, PowerPoint (.pptx/.ppt), Word (.docx/.doc), and plain text/markdown notes.
                     </p>
                   </div>
                 ) : null}
+
+                {chunkError && (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-950/40 p-3 text-xs text-red-200">
+                    <FiAlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                    <span>{chunkError}</span>
+                  </div>
+                )}
+
+                {showLoginReminder && (
+                  <div className="flex items-start justify-between gap-2.5 rounded-xl border border-sky-500/30 bg-sky-950/30 p-3 text-xs text-sky-200">
+                    <span>You can study now, but you&apos;re not logged in — log in to save your progress.</span>
+                    <Link href="/login" className="shrink-0 font-semibold text-sky-300 hover:text-sky-200 underline underline-offset-2">
+                      Log in
+                    </Link>
+                  </div>
+                )}
+
+                {chunkWarnings.length > 0 && (
+                  <div className="space-y-1.5">
+                    {chunkWarnings.map((warning, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-950/30 p-3 text-xs text-amber-200"
+                      >
+                        <FiAlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <span>{warning.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* Textarea for editing or pasting */}
                 <div>
@@ -664,69 +919,114 @@ export default function HomePage() {
                     onClick={() => {
                       setInputContent('');
                       setUploadFileName(null);
+                      clearChunkedDocument();
+                      setChunkError(null);
                     }}
                     className="text-xs text-slate-500 hover:text-slate-300 transition-colors"
                   >
                     Clear Content
                   </button>
-                  <span className="text-xs text-slate-400">
-                    Auto-splits by sentences and cognitive milestones
-                  </span>
+
+                  {activeTab === 'text' ? (
+                    <button
+                      type="button"
+                      disabled={!inputContent.trim() || isChunking}
+                      onClick={handleGenerateFromText}
+                      className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {isChunking ? (
+                        <FiRefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FiLayers className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isChunking ? 'Building cards...' : 'Generate Study Cards'}</span>
+                    </button>
+                  ) : (
+                    <span className="text-xs text-slate-400">
+                      Structure-based chunking: topics, titles, bullets &amp; tables
+                    </span>
+                  )}
                 </div>
               </div>
 
-              {/* Chunks & Reel Preview Card - 5 cols */}
+              {/* Outline Preview - 5 cols */}
               <div className="lg:col-span-5 rounded-2xl bg-[#0e162a]/80 border border-blue-900/30 p-5 flex flex-col justify-between space-y-4">
                 <div>
                   <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                     <div className="flex items-center gap-2">
                       <FiLayers className="w-4 h-4 text-sky-400" />
                       <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                        Chunking Pipeline Preview
+                        Study Outline
                       </span>
                     </div>
                     <span className="text-xs font-mono font-bold text-sky-400 bg-sky-950/60 border border-sky-500/30 px-2 py-0.5 rounded-full">
-                      {chunksPreview.length} Chunks
+                      {totalCardCount} Card{totalCardCount === 1 ? '' : 's'}
                     </span>
                   </div>
 
-                  <div className="py-3 space-y-2 max-h-56 overflow-y-auto pr-1">
-                    {chunksPreview.length === 0 ? (
+                  <div className="py-3 space-y-3 max-h-72 overflow-y-auto pr-1">
+                    {studyTopics.length === 0 ? (
                       <div className="text-center py-10 text-slate-500 text-xs">
-                        Enter text or upload a document to preview your micro-stream chunks.
+                        {isChunking
+                          ? 'Building your study outline...'
+                          : 'Upload a document or generate cards from pasted notes to see the outline here.'}
                       </div>
                     ) : (
-                      chunksPreview.map((chunk, idx) => (
-                        <div 
-                          key={idx}
-                          className="rounded-xl bg-[#090d18] border border-slate-800/80 p-3 text-xs text-slate-300 space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                            <span>REEL #{idx + 1}</span>
-                            <span>~3-5s stream</span>
+                      studyTopics.map((topic, topicIdx) => {
+                        const color = topicColor(topicIdx);
+                        const logicalCards = topic.cards.filter((card) => card.part_number === 1);
+                        const understoodHere = logicalCards.filter((card) => card.status === 'got_it').length;
+                        return (
+                          <div key={topic.id} className="rounded-xl bg-[#090d18] border border-slate-800/80 p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${color.text} ${color.bg} ${color.border}`}>
+                                Topic {topicIdx + 1}: {topic.title}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => startFromTopic(topic.id)}
+                                className="text-[11px] text-sky-400 hover:text-sky-300 font-semibold shrink-0"
+                              >
+                                Start here
+                              </button>
+                            </div>
+                            <ul className="space-y-1 pl-1">
+                              {logicalCards.map((card) => (
+                                <li key={card.group_id} className="flex items-center gap-1.5 text-xs text-slate-300">
+                                  <span className="truncate min-w-0">
+                                    {card.title}
+                                    {card.total_parts > 1 && (
+                                      <span className="text-slate-500"> · {card.total_parts} parts</span>
+                                    )}
+                                  </span>
+                                  {card.status === 'got_it' && <span className="text-emerald-400 shrink-0" title="Got it">✓</span>}
+                                  {card.status === 'confused' && <span className="text-amber-400 shrink-0" title="Confused">?</span>}
+                                  {card.saved && <span className="text-sky-400 shrink-0" title="Saved">🔖</span>}
+                                </li>
+                              ))}
+                            </ul>
+                            <p className="text-[10px] text-slate-500">
+                              {understoodHere} of {logicalCards.length} card{logicalCards.length === 1 ? '' : 's'} understood
+                            </p>
                           </div>
-                          <p className="line-clamp-2 text-slate-200">
-                            {chunk}
-                          </p>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </div>
 
-                {/* Launch Reels Button */}
                 <div className="pt-2 border-t border-slate-800/80">
                   <button
                     type="button"
-                    disabled={chunksPreview.length === 0}
-                    onClick={handleLaunchReels}
+                    disabled={totalCardCount === 0}
+                    onClick={() => startPlayer(0)}
                     className="w-full py-3.5 px-4 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-blue-600 via-sky-500 to-indigo-600 hover:opacity-95 active:scale-[0.99] transition-all shadow-xl shadow-blue-600/30 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <FiPlay className="w-4 h-4 fill-white" />
-                    <span>Launch Reel Micro-Streams ({chunksPreview.length})</span>
+                    <span>Start Studying from the Beginning</span>
                   </button>
                   <p className="text-[11px] text-slate-500 text-center mt-2">
-                    Generates immersive animated reels with dynamic styling and timing.
+                    Or tap &quot;Start here&quot; on any topic above to jump right to it.
                   </p>
                 </div>
               </div>
@@ -802,7 +1102,96 @@ export default function HomePage() {
 
       {/* Full-Screen Reel Player Overlay */}
       <AnimatePresence>
-        {reels.length > 0 && <ReelPlayer />}
+        {isPlayerOpen && <ReelPlayer />}
+      </AnimatePresence>
+
+      {/* Duplicate material prompt */}
+      <AnimatePresence>
+        {duplicatePrompt && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/70 z-[60] flex items-center justify-center px-6"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="w-full max-w-sm rounded-2xl bg-[#0e1628] border border-slate-700 p-6 space-y-4 shadow-2xl"
+            >
+              <h3 className="text-lg font-bold text-white">You already have this material</h3>
+              <p className="text-sm text-slate-400">
+                &quot;{duplicatePrompt.existing.title}&quot; is already saved. Continue where you left off, or start fresh?
+              </p>
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleContinueExisting}
+                  className="h-11 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors"
+                >
+                  Continue where I left off
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartFresh}
+                  className="h-11 rounded-full bg-white/10 hover:bg-white/15 text-white text-sm font-semibold transition-colors"
+                >
+                  Start fresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDuplicatePrompt(null)}
+                  className="h-9 rounded-full text-xs text-slate-400 hover:text-slate-200 transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* First-time AI consent notice */}
+      <AnimatePresence>
+        {pendingEnhanceDocumentId !== null && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/70 z-[60] flex items-center justify-center px-6"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="w-full max-w-sm rounded-2xl bg-[#0e1628] border border-slate-700 p-6 space-y-4 shadow-2xl"
+            >
+              <h3 className="text-lg font-bold text-white">Simplify your notes with AI?</h3>
+              <p className="text-sm text-slate-400">
+                If you turn this on, your lecture content is sent to a free AI service to make it easier to read.
+                That service may use the data to improve its models, and AI can make mistakes — always double-check
+                against your original material. You can change this choice later.
+              </p>
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleAcceptAiConsent}
+                  className="h-11 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors"
+                >
+                  Use AI simplification
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeclineAiConsent}
+                  className="h-11 rounded-full bg-white/10 hover:bg-white/15 text-white text-sm font-semibold transition-colors"
+                >
+                  Use original text only
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
       </AnimatePresence>
     </div>
   );
