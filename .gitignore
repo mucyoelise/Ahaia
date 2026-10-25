@@ -48,3 +48,9 @@ backend/__pycache__/
 backend/**/__pycache__/
 *.pyc
 .pytest_cache/
+
+# local SQLite database — created automatically on first run (see README "Backend setup")
+backend/quiz_app.db
+backend/*.db-journal
+backend/*.db-wal
+backend/*.db-shm

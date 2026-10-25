@@ -10,6 +10,30 @@ Ahaia is a Next.js web application that transforms educational content into enga
 - **Interactive Controls**: Play, pause, and navigate through learning content
 - **Responsive Design**: Works on both desktop and mobile devices
 
+## Backend setup (first time)
+
+The Flask backend lives in `backend/`. Its SQLite database is **not** in git — it's created
+automatically the first time the backend starts.
+
+```bash
+cd backend
+python -m venv .venv
+.venv\Scripts\activate          # Windows  (macOS/Linux: source .venv/bin/activate)
+pip install -r requirements.txt
+copy .env.example .env          # macOS/Linux: cp .env.example .env  — all values may stay blank
+python seed.py                  # demo quiz topics/questions + demo accounts (safe to re-run)
+python app.py                   # http://localhost:5000
+```
+
+`seed.py` prints the demo account emails; their password is `DEMO_PASSWORD` from `backend/.env`,
+or the local-dev default in `backend/seed.py` if that's blank. To start over with an empty
+database, stop the backend, delete `backend/quiz_app.db`, then run `python seed.py` again.
+
+AI simplification is optional: set `LLM_PROVIDER` and `LLM_API_KEY` in `backend/.env`
+(see the comments there). Without them the app works the same, just without AI features.
+
+Tests: `python -m pytest` in `backend/`, and `npm test` in the project root.
+
 ## Getting Started
 
 First, run the development server:

@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { FiBookOpen, FiTrash2, FiEdit2, FiPlay, FiRotateCcw, FiEye, FiCpu } from 'react-icons/fi';
 import Header from '../components/ui/Header';
 import Navigation from '../components/ui/Navigation';
 import { useAuthStore } from '../store/useAuthStore';
-import { useReelStore, SavedDocumentDetail } from '../store/useReelStore';
+import { useReelStore, SavedDocumentDetail, flushPendingSync, discardPendingSync } from '../store/useReelStore';
+import ProgressSyncNotice from '../components/ui/ProgressSyncNotice';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -39,9 +40,13 @@ export default function LibraryPage() {
   const [renameValue, setRenameValue] = useState('');
   const [aiAvailable, setAiAvailable] = useState(false);
   const [aiConsent, setAiConsent] = useState<'accepted' | 'declined' | null>(null);
+  const [resetTarget, setResetTarget] = useState<DocumentSummary | null>(null);
+  const resetCancelRef = useRef<HTMLButtonElement>(null);
 
   const fetchDocuments = useCallback(async () => {
     if (!token) return;
+    // Counts come from the server, so let any just-made Got it / Confused land first.
+    await flushPendingSync();
     const response = await fetch(`${API_URL}/api/documents`, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -86,6 +91,7 @@ export default function LibraryPage() {
   }, [hydrated, token, router, fetchDocuments]);
 
   const fetchDetail = async (id: number): Promise<SavedDocumentDetail | null> => {
+    await flushPendingSync();
     const response = await fetch(`${API_URL}/api/documents/${id}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -98,14 +104,30 @@ export default function LibraryPage() {
     const detail = await fetchDetail(id);
     if (detail) {
       loadSavedDocument(detail);
-      startPlayer(detail.last_card_index);
+      // loadSavedDocument resolved the saved position by card identity (not just the
+      // raw index, which quick-check items can shift), so start from what it picked.
+      startPlayer(useReelStore.getState().currentIndex);
       router.push('/');
     }
     setBusyId(null);
   };
 
-  const handleStartOver = async (id: number) => {
+  // Escape closes the reset confirmation; Cancel gets focus first, so a stray
+  // Enter keypress can never wipe progress.
+  useEffect(() => {
+    if (!resetTarget) return;
+    resetCancelRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setResetTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [resetTarget]);
+
+  const handleResetProgress = async (id: number) => {
+    setResetTarget(null);
     setBusyId(id);
+    await discardPendingSync(id);
     await fetch(`${API_URL}/api/documents/${id}/reset`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
@@ -310,11 +332,11 @@ export default function LibraryPage() {
                       <button
                         type="button"
                         disabled={busyId === doc.id}
-                        onClick={() => handleStartOver(doc.id)}
+                        onClick={() => setResetTarget(doc)}
                         className="flex items-center gap-1.5 h-10 px-4 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition-colors disabled:opacity-50"
                       >
                         <FiRotateCcw className="w-3.5 h-3.5" />
-                        Start over
+                        Reset my progress
                       </button>
                       {hasReviewItems && (
                         <button
@@ -336,6 +358,55 @@ export default function LibraryPage() {
         </div>
       </main>
       <Navigation />
+      <ProgressSyncNotice />
+
+      {resetTarget && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 px-4"
+          onClick={() => setResetTarget(null)}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="reset-progress-title"
+            aria-describedby="reset-progress-description"
+            className="w-full max-w-sm rounded-2xl bg-[#0b101f] border border-slate-800 p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2.5 mb-2">
+              <div className="w-9 h-9 rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                <FiRotateCcw className="w-4 h-4 text-amber-300" />
+              </div>
+              <h2 id="reset-progress-title" className="text-base font-semibold text-white">
+                Reset my progress?
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 mb-3 truncate" title={resetTarget.title}>
+              {resetTarget.title}
+            </p>
+            <p id="reset-progress-description" className="text-sm text-slate-300 leading-relaxed">
+              This clears your Got it, Confused and Saved marks for this material. This can&apos;t be undone.
+            </p>
+            <div className="flex justify-end gap-2 mt-5">
+              <button
+                ref={resetCancelRef}
+                type="button"
+                onClick={() => setResetTarget(null)}
+                className="h-10 px-4 rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleResetProgress(resetTarget.id)}
+                className="h-10 px-4 rounded-full bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                Reset my progress
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
