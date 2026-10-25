@@ -117,6 +117,11 @@ def init_documents_tables(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    # Which item the student was on, by identity rather than index — a flat index
+    # shifts as soon as AI quick-check items are inserted between topics, so it's
+    # only kept as a fallback. JSON: {"kind": "card", "group_id", "part_number"} or
+    # {"kind": "topic_intro" | "quiz_check", "topic_id"}.
+    _ensure_column(conn, "document_position", "last_anchor_json", "TEXT")
 
     conn.execute(
         """
@@ -230,10 +235,13 @@ def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int
     quiz_answers = get_quiz_answers(conn, user_id, document_id)
 
     position_row = conn.execute(
-        "SELECT last_card_index FROM document_position WHERE user_id = ? AND document_id = ?",
+        "SELECT last_card_index, last_anchor_json FROM document_position WHERE user_id = ? AND document_id = ?",
         (user_id, document_id),
     ).fetchone()
     last_card_index = position_row["last_card_index"] if position_row else 0
+    last_position = (
+        json.loads(position_row["last_anchor_json"]) if position_row and position_row["last_anchor_json"] else None
+    )
 
     return {
         "id": doc["id"],
@@ -246,6 +254,7 @@ def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int
         "topics": topics,
         "warnings": warnings,
         "last_card_index": last_card_index,
+        "last_position": last_position,
         "quiz_answers": quiz_answers,
     }
 
@@ -331,9 +340,10 @@ def reset_progress(conn: sqlite3.Connection, user_id: int, document_id: int) -> 
     conn.execute("DELETE FROM quiz_answers WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute(
         """
-        INSERT INTO document_position (user_id, document_id, last_card_index, updated_at)
-        VALUES (?, ?, 0, CURRENT_TIMESTAMP)
-        ON CONFLICT(user_id, document_id) DO UPDATE SET last_card_index = 0, updated_at = CURRENT_TIMESTAMP
+        INSERT INTO document_position (user_id, document_id, last_card_index, last_anchor_json, updated_at)
+        VALUES (?, ?, 0, NULL, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, document_id)
+        DO UPDATE SET last_card_index = 0, last_anchor_json = NULL, updated_at = CURRENT_TIMESTAMP
         """,
         (user_id, document_id),
     )
@@ -373,15 +383,19 @@ def update_progress(
     return {"group_id": group_id, "status": new_status, "saved": new_saved}
 
 
-def update_position(conn: sqlite3.Connection, user_id: int, document_id: int, last_card_index: int) -> None:
+def update_position(
+    conn: sqlite3.Connection, user_id: int, document_id: int, last_card_index: int, anchor: dict = None
+) -> None:
+    anchor_json = json.dumps(anchor) if anchor else None
     conn.execute(
         """
-        INSERT INTO document_position (user_id, document_id, last_card_index, updated_at)
-        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+        INSERT INTO document_position (user_id, document_id, last_card_index, last_anchor_json, updated_at)
+        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(user_id, document_id)
-        DO UPDATE SET last_card_index = excluded.last_card_index, updated_at = CURRENT_TIMESTAMP
+        DO UPDATE SET last_card_index = excluded.last_card_index, last_anchor_json = excluded.last_anchor_json,
+                      updated_at = CURRENT_TIMESTAMP
         """,
-        (user_id, document_id, last_card_index),
+        (user_id, document_id, last_card_index, anchor_json),
     )
     conn.execute("UPDATE documents SET last_studied_at = CURRENT_TIMESTAMP WHERE id = ?", (document_id,))
     conn.commit()

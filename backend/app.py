@@ -28,8 +28,14 @@ CORS(app)
 # A little above MAX_UPLOAD_BYTES so our own "file_too_large" message (with its friendlier
 # wording) wins over Flask's generic 413 for files only slightly over the limit.
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES + 1024
-SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-key")
-DB_PATH = os.environ.get("DB_PATH", os.path.join(os.path.dirname(__file__), "quiz_app.db"))
+# `or`, not a .get() default: .env.example ships these as blank lines ("DB_PATH="),
+# which load as empty strings — and sqlite3.connect("") silently opens a throwaway
+# temporary database on every connection.
+SECRET_KEY = os.environ.get("SECRET_KEY") or "dev-secret-key"
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+# A relative DB_PATH is resolved against backend/, not whatever folder the server
+# happened to be started from, so everyone gets the same database file.
+DB_PATH = os.path.join(BACKEND_DIR, os.environ.get("DB_PATH") or "quiz_app.db")
 token_serializer = URLSafeTimedSerializer(SECRET_KEY)
 
 
@@ -799,13 +805,40 @@ def save_my_quiz_answer(user, document_id):
     return jsonify(result)
 
 
+def _parse_position_anchor(raw):
+    """None if absent (older clients send only last_card_index), False if
+    malformed, otherwise the normalized anchor that's safe to store."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        return False
+    kind = raw.get("kind")
+    if kind == "card":
+        group_id, part_number = raw.get("group_id"), raw.get("part_number")
+        if not isinstance(group_id, str) or not group_id or len(group_id) > 200:
+            return False
+        if not isinstance(part_number, int) or isinstance(part_number, bool) or part_number < 1:
+            return False
+        return {"kind": "card", "group_id": group_id, "part_number": part_number}
+    if kind in ("topic_intro", "quiz_check"):
+        topic_id = raw.get("topic_id")
+        if not isinstance(topic_id, str) or not topic_id or len(topic_id) > 200:
+            return False
+        return {"kind": kind, "topic_id": topic_id}
+    return False
+
+
 @app.route("/api/documents/<int:document_id>/position", methods=["PATCH"])
 @require_user
 def update_my_document_position(user, document_id):
     payload = request.json or {}
     last_card_index = payload.get("last_card_index")
-    if not isinstance(last_card_index, int) or last_card_index < 0:
+    if not isinstance(last_card_index, int) or isinstance(last_card_index, bool) or last_card_index < 0:
         return _document_error_response("invalid_position", "last_card_index must be a non-negative integer.", 400)
+
+    anchor = _parse_position_anchor(payload.get("position"))
+    if anchor is False:
+        return _document_error_response("invalid_position", "position is not a valid card/topic reference.", 400)
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -813,7 +846,7 @@ def update_my_document_position(user, document_id):
         conn.close()
         return _document_error_response("not_found", "Document not found.", 404)
 
-    docstore.update_position(conn, user["id"], document_id, last_card_index)
+    docstore.update_position(conn, user["id"], document_id, last_card_index, anchor)
     conn.close()
     return jsonify({"ok": True})
 

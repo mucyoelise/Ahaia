@@ -489,3 +489,170 @@ def test_explain_simpler_missing_main_idea_is_invalid():
     result = service.explain_simpler(provider, "Organelles", "Mitochondria make energy.", level=1)
 
     assert result is None
+
+
+# ---------------------------------------------------------------------------
+# Source grounding: a well-formed explanation must still be about its own card
+# ---------------------------------------------------------------------------
+
+PHOTOSYNTHESIS_SOURCE = (
+    "Photosynthesis is the process by which plants convert light energy into chemical energy. "
+    "Plants use sunlight, water, and carbon dioxide to produce glucose and oxygen. This reaction "
+    "takes place mainly in the leaves, inside structures called chloroplasts."
+)
+ON_TOPIC_EXPLANATION = (
+    "Photosynthesis is how plants turn light energy into chemical energy. They use sunlight, water "
+    "and carbon dioxide (a gas in the air) to make glucose (a type of sugar) and oxygen, mostly inside "
+    "the chloroplasts of their leaves."
+)
+# Fluent, confident, correctly shaped — and about a completely different card.
+OFF_TOPIC_EXPLANATION = (
+    "TCP uses a congestion window to limit how many segments a sender has in flight. During slow start "
+    "the window doubles every round trip until it reaches a threshold, then grows linearly."
+)
+
+
+class RecordingProvider(FakeProvider):
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.user_prompts = []
+
+    def complete_json(self, system_prompt, user_prompt):
+        self.user_prompts.append(user_prompt)
+        return super().complete_json(system_prompt, user_prompt)
+
+
+def make_grounding_topic():
+    return {
+        "id": "topic-1",
+        "title": "Photosynthesis",
+        "cards": [
+            {
+                "id": "card-1",
+                "group_id": "group-1",
+                "title": "What Photosynthesis Is",
+                "title_source": "heading",
+                "part_number": 1,
+                "total_parts": 1,
+                "content": [{"type": "paragraph", "text": PHOTOSYNTHESIS_SOURCE}],
+            },
+            {
+                "id": "card-2",
+                "group_id": "group-2",
+                "title": "Membranes",
+                "title_source": "heading",
+                "part_number": 1,
+                "total_parts": 1,
+                "content": [{"type": "paragraph", "text": "The cell membrane controls what enters and leaves the cell."}],
+            },
+        ],
+    }
+
+
+def grounding_response(card0_explanation, include_card1=True):
+    cards = [{"card_index": 0, "title": "What Photosynthesis Is", "explanation": card0_explanation, "key_terms": [], "example": None}]
+    if include_card1:
+        cards.append(
+            {
+                "card_index": 1,
+                "title": "Membranes",
+                "explanation": "The cell membrane controls what enters and leaves the cell.",
+                "key_terms": [],
+                "example": None,
+            }
+        )
+    return json.dumps(
+        {
+            "cards": cards,
+            "quick_check": [
+                {
+                    "question": "What does a congestion window limit?",
+                    "options": ["Segments in flight", "Leaf size", "Water", "Sugar"],
+                    "correct_index": 0,
+                    "explanation": "It limits unacknowledged segments.",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
+                },
+                {
+                    "question": "What controls what enters and leaves the cell?",
+                    "options": ["The nucleus", "The cell membrane", "A ribosome", "DNA"],
+                    "correct_index": 1,
+                    "explanation": "The cell membrane acts as the barrier.",
+                    "card_index": 1,
+                    "other_options_are_clearly_wrong": True,
+                },
+            ],
+        }
+    )
+
+
+def test_overlap_is_high_for_on_topic_and_low_for_off_topic_explanations():
+    assert service.explanation_source_overlap(ON_TOPIC_EXPLANATION, PHOTOSYNTHESIS_SOURCE) >= 0.8
+    assert service.explanation_source_overlap(OFF_TOPIC_EXPLANATION, PHOTOSYNTHESIS_SOURCE) < 0.1
+
+
+def test_bracketed_jargon_definitions_do_not_count_against_overlap():
+    with_long_definitions = (
+        "Plants use sunlight (the light that comes from our nearest star, travelling through space), "
+        "water and carbon dioxide (an invisible gas animals breathe out) to produce glucose and oxygen."
+    )
+    assert service.explanation_source_overlap(with_long_definitions, PHOTOSYNTHESIS_SOURCE) == 1.0
+
+
+def test_overlap_tolerates_simple_word_form_changes():
+    # "converts"/"produces"/"structure" vs the source's "convert"/"produce"/"structures".
+    explanation = "A plant converts light energy and produces glucose inside a structure in each leaf."
+    assert service.explanation_source_overlap(explanation, PHOTOSYNTHESIS_SOURCE) >= 0.8
+
+
+def test_overlap_is_not_judged_for_very_short_explanations():
+    assert service.explanation_source_overlap("Cells make energy.", PHOTOSYNTHESIS_SOURCE) is None
+
+
+def test_off_topic_explanation_is_rejected_after_one_retry_and_original_card_kept(caplog):
+    provider = RecordingProvider([grounding_response(OFF_TOPIC_EXPLANATION), grounding_response(OFF_TOPIC_EXPLANATION, include_card1=False)])
+    before = service.get_grounding_stats()
+
+    with caplog.at_level("WARNING", logger="llm.service"):
+        result = service.enhance_topic(provider, make_grounding_topic())
+
+    assert provider.calls == 2  # the original request + exactly one retry
+    assert "group-1" not in result["cards"]  # dropped -> the player shows the original card
+    assert "group-2" in result["cards"]  # the grounded card is unaffected
+    # The quick-check question written for the rejected card goes too.
+    assert [q["group_id"] for q in result["quick_check"]] == ["group-2"]
+
+    after = service.get_grounding_stats()
+    assert after["low_overlap"] - before["low_overlap"] == 1
+    assert after["rejected"] - before["rejected"] == 1
+    assert any("What Photosynthesis Is" in r.getMessage() and "kept the original card" in r.getMessage() for r in caplog.records)
+
+
+def test_retry_only_resends_the_off_topic_card_and_uses_a_grounded_replacement():
+    provider = RecordingProvider([grounding_response(OFF_TOPIC_EXPLANATION), grounding_response(ON_TOPIC_EXPLANATION, include_card1=False)])
+    result = service.enhance_topic(provider, make_grounding_topic())
+
+    assert provider.calls == 2
+    retry_prompt = provider.user_prompts[1]
+    assert "What Photosynthesis Is" in retry_prompt
+    assert "cell membrane" not in retry_prompt  # the already-good card isn't paid for twice
+    assert result["cards"]["group-1"]["explanation"] == ON_TOPIC_EXPLANATION
+    assert "group-2" in result["cards"]
+
+
+def test_grounded_explanations_need_no_retry():
+    provider = RecordingProvider([grounding_response(ON_TOPIC_EXPLANATION)])
+    result = service.enhance_topic(provider, make_grounding_topic())
+
+    assert provider.calls == 1
+    assert set(result["cards"]) == {"group-1", "group-2"}
+
+
+def test_failed_grounding_retry_call_falls_back_without_raising():
+    from llm.errors import ProviderRequestError
+
+    provider = RecordingProvider([grounding_response(OFF_TOPIC_EXPLANATION), ProviderRequestError("boom")])
+    result = service.enhance_topic(provider, make_grounding_topic())
+
+    assert "group-1" not in result["cards"]
+    assert "group-2" in result["cards"]
