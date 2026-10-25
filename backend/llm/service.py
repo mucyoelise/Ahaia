@@ -1,4 +1,5 @@
 import json
+import re
 
 from chunking.pagination import paginate_card
 
@@ -7,12 +8,28 @@ from .errors import LLMError
 
 MAX_TITLE_CHARS = 120
 MAX_KEY_TERMS = 3
-# "explanation should not be longer than the original" — a little slack for
-# normal rewriting variance, not a hard word-for-word cap.
-EXPLANATION_LENGTH_SLACK_RATIO = 1.15
-EXPLANATION_LENGTH_SLACK_WORDS = 5
+# Explaining jargon in simple words takes real space — up to ~1.3x the original
+# is expected and fine; this is about catching "padded with extra detail", not
+# punishing a slightly longer but genuinely clearer explanation.
+EXPLANATION_LENGTH_SLACK_RATIO = 1.3
+EXPLANATION_LENGTH_SLACK_WORDS = 8
 MAX_QUICK_CHECK_QUESTIONS = 3
 AWKWARD_TITLE_MARKERS = ("(continued)", "(part")
+
+# Belt-and-suspenders against "Why is X important?"-style questions where
+# several options can all be partially true: reject these by pattern even if
+# the model's own self-check (other_options_are_clearly_wrong) says they're fine.
+_VAGUE_QUESTION_PATTERNS = (
+    re.compile(r"\bwhy is\b.*\bimportant\b", re.IGNORECASE),
+    re.compile(r"\bwhy are\b.*\bimportant\b", re.IGNORECASE),
+    re.compile(r"\bsignificance of\b", re.IGNORECASE),
+    re.compile(r"\bwhy does\b.*\bmatter\b", re.IGNORECASE),
+    re.compile(r"\bwhy is\b.*\bmatter\b", re.IGNORECASE),
+)
+
+
+def _looks_vague(question: str) -> bool:
+    return any(pattern.search(question) for pattern in _VAGUE_QUESTION_PATTERNS)
 
 
 def build_card_text(card: dict) -> str:
@@ -197,6 +214,7 @@ def _validate_quick_check_question(item: dict, by_index: dict):
     correct_index = item.get("correct_index")
     explanation = item.get("explanation")
     card_index = item.get("card_index")
+    other_options_are_clearly_wrong = item.get("other_options_are_clearly_wrong")
 
     if not isinstance(question, str) or not question.strip():
         return None
@@ -207,6 +225,15 @@ def _validate_quick_check_question(item: dict, by_index: dict):
     if not isinstance(correct_index, int) or isinstance(correct_index, bool) or not (0 <= correct_index < len(options)):
         return None
     if not isinstance(explanation, str) or not explanation.strip():
+        return None
+    # The model must have explicitly self-certified that every wrong option is
+    # clearly false — if it's unsure (or the field is missing entirely), drop
+    # the question rather than risk showing one with two defensible answers.
+    if other_options_are_clearly_wrong is not True:
+        return None
+    # Extra safety net: reject vague "why is X important" style questions even
+    # if the model's self-check claimed they were fine.
+    if _looks_vague(question):
         return None
 
     group = by_index.get(card_index) if isinstance(card_index, int) else None

@@ -79,12 +79,16 @@ export default function HomePage() {
     topics: studyTopics,
     warnings: chunkWarnings,
     isPlayerOpen,
+    aiAvailable,
+    aiConsent,
     loadFreshChunk,
     attachSavedDocumentId,
     loadSavedDocument,
     clearChunkedDocument,
     startPlayer,
     startFromTopic,
+    setAiAvailable,
+    setAiConsent,
   } = useReelStore();
 
   const [topics, setTopics] = useState<TopicMastery[]>([]);
@@ -99,7 +103,81 @@ export default function HomePage() {
     freshChunk: ChunkResponse;
     existing: SavedDocumentDetail;
   } | null>(null);
+  const [pendingEnhanceDocumentId, setPendingEnhanceDocumentId] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // AI availability (is a provider configured at all) and this student's own
+  // consent choice — fetched once so we know whether to ever mention AI features.
+  useEffect(() => {
+    if (!hydrated) return;
+    fetch(`${API_URL}/api/ai/status`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (body) setAiAvailable(body.available);
+      })
+      .catch(() => {});
+  }, [hydrated, setAiAvailable]);
+
+  useEffect(() => {
+    if (!token) return;
+    fetch(`${API_URL}/api/me/settings`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (body) setAiConsent(body.ai_consent);
+      })
+      .catch(() => {});
+  }, [token, setAiConsent]);
+
+  // Called every time a document is saved/resumed — decides whether to kick off
+  // AI enhancement now, ask for consent first, or do nothing (declined/unavailable).
+  const handleDocumentSaved = (documentId: number) => {
+    if (!aiAvailable || !token) return;
+    if (aiConsent === 'accepted') {
+      fetch(`${API_URL}/api/documents/${documentId}/enhance`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    } else if (aiConsent === null) {
+      setPendingEnhanceDocumentId(documentId);
+    }
+  };
+
+  const handleAcceptAiConsent = async () => {
+    if (!token) return;
+    try {
+      await fetch(`${API_URL}/api/me/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ai_consent: 'accepted' }),
+      });
+    } catch {
+      // if this fails, we still try the enhance call below — worst case it 403s
+      // and nothing is simplified this time, which is a safe failure direction
+    }
+    setAiConsent('accepted');
+    if (pendingEnhanceDocumentId !== null) {
+      fetch(`${API_URL}/api/documents/${pendingEnhanceDocumentId}/enhance`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+    setPendingEnhanceDocumentId(null);
+  };
+
+  const handleDeclineAiConsent = async () => {
+    if (!token) return;
+    try {
+      await fetch(`${API_URL}/api/me/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ai_consent: 'declined' }),
+      });
+    } catch {
+      // nothing more to do — declining is the safe default if this fails too
+    }
+    setAiConsent('declined');
+    setPendingEnhanceDocumentId(null);
+  };
 
   const totalCardCount = useMemo(
     () => studyTopics.reduce((sum, t) => sum + t.cards.length, 0),
@@ -230,6 +308,7 @@ export default function HomePage() {
         setDuplicatePrompt({ freshChunk: body, existing: saveBody.document });
       } else {
         attachSavedDocumentId(saveBody.document.id);
+        handleDocumentSaved(saveBody.document.id);
       }
     } catch {
       // Network hiccup while saving — the student can keep studying regardless.
@@ -314,6 +393,7 @@ export default function HomePage() {
   const handleContinueExisting = () => {
     if (!duplicatePrompt) return;
     loadSavedDocument(duplicatePrompt.existing);
+    handleDocumentSaved(duplicatePrompt.existing.id);
     setDuplicatePrompt(null);
   };
 
@@ -331,6 +411,7 @@ export default function HomePage() {
     }
     loadFreshChunk(freshChunk);
     attachSavedDocumentId(existing.id);
+    handleDocumentSaved(existing.id);
     setDuplicatePrompt(null);
   };
 
@@ -1064,6 +1145,48 @@ export default function HomePage() {
                   className="h-9 rounded-full text-xs text-slate-400 hover:text-slate-200 transition-colors"
                 >
                   Cancel
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* First-time AI consent notice */}
+      <AnimatePresence>
+        {pendingEnhanceDocumentId !== null && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/70 z-[60] flex items-center justify-center px-6"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="w-full max-w-sm rounded-2xl bg-[#0e1628] border border-slate-700 p-6 space-y-4 shadow-2xl"
+            >
+              <h3 className="text-lg font-bold text-white">Simplify your notes with AI?</h3>
+              <p className="text-sm text-slate-400">
+                If you turn this on, your lecture content is sent to a free AI service to make it easier to read.
+                That service may use the data to improve its models, and AI can make mistakes — always double-check
+                against your original material. You can change this choice later.
+              </p>
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleAcceptAiConsent}
+                  className="h-11 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors"
+                >
+                  Use AI simplification
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeclineAiConsent}
+                  className="h-11 rounded-full bg-white/10 hover:bg-white/15 text-white text-sm font-semibold transition-colors"
+                >
+                  Use original text only
                 </button>
               </div>
             </motion.div>

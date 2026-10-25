@@ -121,6 +121,7 @@ export interface SavedDocumentDetail {
   topics: Topic[];
   warnings: DocumentWarning[];
   last_card_index: number;
+  quiz_answers: Record<string, (number | null)[]>;
 }
 
 // The playable sequence is topics and cards flattened together, with a short
@@ -424,7 +425,7 @@ export const useReelStore = create<ReelStore>()(
           reviewMode: false,
           explainSheet: CLOSED_EXPLAIN_SHEET,
           enhancementStatus: { status: 'not_started', total_topics: 0, completed_topics: 0 },
-          quizAnswers: {},
+          quizAnswers: detail.quiz_answers || {},
         });
       },
 

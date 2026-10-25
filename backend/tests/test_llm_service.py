@@ -77,6 +77,7 @@ def valid_response_json():
                     "correct_index": 0,
                     "explanation": "Mitochondria produce energy for the cell.",
                     "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
                 },
                 {
                     "question": "What controls what enters and leaves the cell?",
@@ -84,6 +85,7 @@ def valid_response_json():
                     "correct_index": 1,
                     "explanation": "The cell membrane acts as the barrier.",
                     "card_index": 1,
+                    "other_options_are_clearly_wrong": True,
                 },
             ],
         }
@@ -261,10 +263,60 @@ def test_quick_check_with_bad_entries_filters_and_keeps_good_ones():
                 },
             ],
             "quick_check": [
-                {"question": "Good question?", "options": ["A", "B"], "correct_index": 0, "explanation": "A is right.", "card_index": 0},
-                {"question": "Bad: out of range index", "options": ["A", "B"], "correct_index": 5, "explanation": "x", "card_index": 0},
-                {"question": "Bad: one option only", "options": ["A"], "correct_index": 0, "explanation": "x", "card_index": 0},
-                {"question": "Bad: missing explanation", "options": ["A", "B"], "correct_index": 0, "card_index": 0},
+                {
+                    "question": "Good question?",
+                    "options": ["A", "B"],
+                    "correct_index": 0,
+                    "explanation": "A is right.",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
+                },
+                {
+                    "question": "Bad: out of range index",
+                    "options": ["A", "B"],
+                    "correct_index": 5,
+                    "explanation": "x",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
+                },
+                {
+                    "question": "Bad: one option only",
+                    "options": ["A"],
+                    "correct_index": 0,
+                    "explanation": "x",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
+                },
+                {
+                    "question": "Bad: missing explanation",
+                    "options": ["A", "B"],
+                    "correct_index": 0,
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
+                },
+                {
+                    "question": "Bad: self-check is false",
+                    "options": ["A", "B"],
+                    "correct_index": 0,
+                    "explanation": "x",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": False,
+                },
+                {
+                    "question": "Bad: self-check missing entirely",
+                    "options": ["A", "B"],
+                    "correct_index": 0,
+                    "explanation": "x",
+                    "card_index": 0,
+                },
+                {
+                    "question": "Bad: why is this important to the cell overall?",
+                    "options": ["A", "B"],
+                    "correct_index": 0,
+                    "explanation": "x",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
+                },
                 "not even a dict",
             ],
         }
@@ -277,6 +329,114 @@ def test_quick_check_with_bad_entries_filters_and_keeps_good_ones():
     assert result["quick_check"][0]["group_id"] == "group-1"
 
 
+def test_quick_check_question_without_self_check_field_is_dropped():
+    response = json.dumps(
+        {
+            "cards": [
+                {"card_index": 0, "title": "Organelles", "explanation": "Mitochondria make energy for the cell.", "key_terms": [], "example": None},
+            ],
+            "quick_check": [
+                {"question": "What do mitochondria do?", "options": ["Make energy", "Store water"], "correct_index": 0, "explanation": "x", "card_index": 0},
+            ],
+        }
+    )
+    provider = FakeProvider([response])
+    result = service.enhance_topic(provider, make_topic())
+
+    assert result["quick_check"] == []
+
+
+def test_quick_check_question_with_self_check_false_is_dropped():
+    response = json.dumps(
+        {
+            "cards": [
+                {"card_index": 0, "title": "Organelles", "explanation": "Mitochondria make energy for the cell.", "key_terms": [], "example": None},
+            ],
+            "quick_check": [
+                {
+                    "question": "What do mitochondria do?",
+                    "options": ["Make energy", "Store water"],
+                    "correct_index": 0,
+                    "explanation": "x",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": False,
+                },
+            ],
+        }
+    )
+    provider = FakeProvider([response])
+    result = service.enhance_topic(provider, make_topic())
+
+    assert result["quick_check"] == []
+
+
+def test_vague_why_important_question_dropped_even_if_self_check_claims_true():
+    response = json.dumps(
+        {
+            "cards": [
+                {"card_index": 0, "title": "Organelles", "explanation": "Mitochondria make energy for the cell.", "key_terms": [], "example": None},
+            ],
+            "quick_check": [
+                {
+                    "question": "Why is the mitochondria important?",
+                    "options": ["It makes energy", "It stores water"],
+                    "correct_index": 0,
+                    "explanation": "x",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
+                },
+                {
+                    "question": "What is the significance of mitochondria in the cell?",
+                    "options": ["Energy production", "Water storage"],
+                    "correct_index": 0,
+                    "explanation": "x",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
+                },
+            ],
+        }
+    )
+    provider = FakeProvider([response])
+    result = service.enhance_topic(provider, make_topic())
+
+    assert result["quick_check"] == []
+
+
+def test_quick_check_falls_back_to_fewer_than_max_when_some_questions_fail_validation():
+    response = json.dumps(
+        {
+            "cards": [
+                {"card_index": 0, "title": "Organelles", "explanation": "Mitochondria make energy for the cell.", "key_terms": [], "example": None},
+            ],
+            "quick_check": [
+                {
+                    "question": "What do mitochondria do?",
+                    "options": ["Make energy", "Store water"],
+                    "correct_index": 0,
+                    "explanation": "x",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
+                },
+                {
+                    "question": "Why is the mitochondria important?",
+                    "options": ["It makes energy", "It stores water"],
+                    "correct_index": 0,
+                    "explanation": "x",
+                    "card_index": 0,
+                    "other_options_are_clearly_wrong": True,
+                },
+            ],
+        }
+    )
+    provider = FakeProvider([response])
+    result = service.enhance_topic(provider, make_topic())
+
+    # Only one question survives validation — the card still shows up with
+    # "what's left" rather than being padded or discarded entirely.
+    assert len(result["quick_check"]) == 1
+    assert result["quick_check"][0]["question"] == "What do mitochondria do?"
+
+
 def test_quick_check_capped_at_three_questions():
     cards_entry = {
         "card_index": 0,
@@ -285,7 +445,14 @@ def test_quick_check_capped_at_three_questions():
         "key_terms": [],
         "example": None,
     }
-    question = {"question": "Q?", "options": ["A", "B"], "correct_index": 0, "explanation": "x", "card_index": 0}
+    question = {
+        "question": "Q?",
+        "options": ["A", "B"],
+        "correct_index": 0,
+        "explanation": "x",
+        "card_index": 0,
+        "other_options_are_clearly_wrong": True,
+    }
     response = json.dumps({"cards": [cards_entry], "quick_check": [question] * 5})
     provider = FakeProvider([response])
     result = service.enhance_topic(provider, make_topic())

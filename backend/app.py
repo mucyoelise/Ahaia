@@ -771,6 +771,34 @@ def update_my_card_progress(user, document_id):
     return jsonify(result)
 
 
+@app.route("/api/documents/<int:document_id>/quiz-answers", methods=["PATCH"])
+@require_user
+def save_my_quiz_answer(user, document_id):
+    payload = request.json or {}
+    topic_id = payload.get("topic_id")
+    question_index = payload.get("question_index")
+    selected_index = payload.get("selected_index")
+
+    if not isinstance(topic_id, str) or not topic_id:
+        return _document_error_response("missing_topic_id", "topic_id is required.", 400)
+    if not isinstance(question_index, int) or isinstance(question_index, bool) or question_index < 0:
+        return _document_error_response("invalid_question_index", "question_index must be a non-negative integer.", 400)
+    if not isinstance(selected_index, int) or isinstance(selected_index, bool) or selected_index < 0:
+        return _document_error_response("invalid_selected_index", "selected_index must be a non-negative integer.", 400)
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    if not docstore.is_document_owner(conn, user["id"], document_id):
+        conn.close()
+        return _document_error_response("not_found", "Document not found.", 404)
+
+    result = docstore.save_quiz_answer(conn, user["id"], document_id, topic_id, question_index, selected_index)
+    conn.close()
+    if result is None:
+        return _document_error_response("invalid_question", "That quiz question doesn't exist.", 400)
+    return jsonify(result)
+
+
 @app.route("/api/documents/<int:document_id>/position", methods=["PATCH"])
 @require_user
 def update_my_document_position(user, document_id):

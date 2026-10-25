@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { FiBookOpen, FiTrash2, FiEdit2, FiPlay, FiRotateCcw, FiEye } from 'react-icons/fi';
+import { FiBookOpen, FiTrash2, FiEdit2, FiPlay, FiRotateCcw, FiEye, FiCpu } from 'react-icons/fi';
 import Header from '../components/ui/Header';
 import Navigation from '../components/ui/Navigation';
 import { useAuthStore } from '../store/useAuthStore';
@@ -22,6 +22,8 @@ interface DocumentSummary {
   understood_count: number;
   confused_count: number;
   saved_count: number;
+  quiz_answered_count: number;
+  quiz_correct_count: number;
 }
 
 export default function LibraryPage() {
@@ -35,6 +37,8 @@ export default function LibraryPage() {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [aiAvailable, setAiAvailable] = useState(false);
+  const [aiConsent, setAiConsent] = useState<'accepted' | 'declined' | null>(null);
 
   const fetchDocuments = useCallback(async () => {
     if (!token) return;
@@ -46,6 +50,31 @@ export default function LibraryPage() {
     }
     setIsLoading(false);
   }, [token]);
+
+  useEffect(() => {
+    fetch(`${API_URL}/api/ai/status`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => body && setAiAvailable(body.available))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    fetch(`${API_URL}/api/me/settings`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => body && setAiConsent(body.ai_consent))
+      .catch(() => {});
+  }, [token]);
+
+  const updateAiConsent = async (value: 'accepted' | 'declined') => {
+    if (!token) return;
+    setAiConsent(value);
+    await fetch(`${API_URL}/api/me/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ai_consent: value }),
+    }).catch(() => {});
+  };
 
   useEffect(() => {
     if (!hydrated) return;
@@ -147,6 +176,35 @@ export default function LibraryPage() {
             </p>
           </div>
 
+          {aiAvailable && (
+            <div className="flex items-center justify-between gap-3 rounded-xl bg-[#0b101f] border border-slate-800 px-4 py-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FiCpu className="w-4 h-4 text-sky-400 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-sm text-white font-medium">AI simplification</p>
+                  <p className="text-xs text-slate-500">
+                    {aiConsent === 'accepted' ? 'On — your notes may be sent to an AI service to simplify them.' : 'Off — only your original text is used.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={aiConsent === 'accepted'}
+                onClick={() => updateAiConsent(aiConsent === 'accepted' ? 'declined' : 'accepted')}
+                className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors shrink-0 ${
+                  aiConsent === 'accepted' ? 'bg-blue-600' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                    aiConsent === 'accepted' ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
+
           {isLoading ? (
             <div className="text-center text-slate-400 py-16 text-sm">Loading your materials...</div>
           ) : documents.length === 0 ? (
@@ -231,6 +289,11 @@ export default function LibraryPage() {
                       <div className="flex gap-4 text-[11px] text-slate-500 mt-1.5">
                         <span>{doc.confused_count} confused</span>
                         <span>{doc.saved_count} saved</span>
+                        {doc.quiz_answered_count > 0 && (
+                          <span>
+                            Quick checks: {doc.quiz_correct_count} of {doc.quiz_answered_count} correct
+                          </span>
+                        )}
                       </div>
                     </div>
 

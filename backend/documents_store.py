@@ -118,6 +118,23 @@ def init_documents_tables(conn: sqlite3.Connection) -> None:
         """
     )
 
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS quiz_answers (
+            user_id INTEGER NOT NULL,
+            document_id INTEGER NOT NULL,
+            topic_id TEXT NOT NULL,
+            question_index INTEGER NOT NULL,
+            selected_index INTEGER NOT NULL,
+            is_correct BOOLEAN NOT NULL,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, document_id, topic_id, question_index),
+            FOREIGN KEY (user_id) REFERENCES users (id),
+            FOREIGN KEY (document_id) REFERENCES documents (id)
+        )
+        """
+    )
+
     conn.commit()
 
 
@@ -210,6 +227,8 @@ def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int
 
         topic["quick_check"] = quick_checks.get(topic["id"])
 
+    quiz_answers = get_quiz_answers(conn, user_id, document_id)
+
     position_row = conn.execute(
         "SELECT last_card_index FROM document_position WHERE user_id = ? AND document_id = ?",
         (user_id, document_id),
@@ -227,6 +246,7 @@ def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int
         "topics": topics,
         "warnings": warnings,
         "last_card_index": last_card_index,
+        "quiz_answers": quiz_answers,
     }
 
 
@@ -248,6 +268,15 @@ def list_documents(conn: sqlite3.Connection, user_id: int) -> list:
             """,
             (user_id, doc["id"]),
         ).fetchone()
+        quiz_stats = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS answered,
+                SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) AS correct
+            FROM quiz_answers WHERE user_id = ? AND document_id = ?
+            """,
+            (user_id, doc["id"]),
+        ).fetchone()
         results.append(
             {
                 "id": doc["id"],
@@ -260,6 +289,8 @@ def list_documents(conn: sqlite3.Connection, user_id: int) -> list:
                 "understood_count": stats["understood"] or 0,
                 "confused_count": stats["confused"] or 0,
                 "saved_count": stats["saved"] or 0,
+                "quiz_answered_count": quiz_stats["answered"] or 0,
+                "quiz_correct_count": quiz_stats["correct"] or 0,
             }
         )
     return results
@@ -282,6 +313,7 @@ def delete_document(conn: sqlite3.Connection, user_id: int, document_id: int) ->
 
     conn.execute("DELETE FROM card_progress WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute("DELETE FROM document_position WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    conn.execute("DELETE FROM quiz_answers WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute("DELETE FROM document_cards WHERE document_id = ?", (document_id,))
     conn.execute("DELETE FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id))
     conn.commit()
@@ -296,6 +328,7 @@ def reset_progress(conn: sqlite3.Connection, user_id: int, document_id: int) -> 
         return False
 
     conn.execute("DELETE FROM card_progress WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    conn.execute("DELETE FROM quiz_answers WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute(
         """
         INSERT INTO document_position (user_id, document_id, last_card_index, updated_at)
@@ -359,6 +392,52 @@ def is_document_owner(conn: sqlite3.Connection, user_id: int, document_id: int) 
         "SELECT id FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id)
     ).fetchone()
     return row is not None
+
+
+def get_quiz_answers(conn: sqlite3.Connection, user_id: int, document_id: int) -> dict:
+    """Returns {topic_id: [selected_index_or_None, ...]}, matching the shape the
+    player already keeps in memory, so a reload can restore it as-is."""
+    rows = conn.execute(
+        "SELECT topic_id, question_index, selected_index FROM quiz_answers WHERE user_id = ? AND document_id = ?",
+        (user_id, document_id),
+    ).fetchall()
+
+    by_topic: dict = {}
+    for row in rows:
+        by_topic.setdefault(row["topic_id"], {})[row["question_index"]] = row["selected_index"]
+
+    answers = {}
+    for topic_id, by_index in by_topic.items():
+        length = max(by_index.keys()) + 1
+        answers[topic_id] = [by_index.get(i) for i in range(length)]
+    return answers
+
+
+def save_quiz_answer(
+    conn: sqlite3.Connection, user_id: int, document_id: int, topic_id: str, question_index: int, selected_index: int
+):
+    """Validates the question exists and computes correctness server-side (the
+    student's answer must never be trusted blindly), then upserts it. Returns
+    {"correct": bool}, or None if the topic/question doesn't exist."""
+    cards_row = conn.execute(
+        "SELECT quick_checks_json FROM document_cards WHERE document_id = ?", (document_id,)
+    ).fetchone()
+    questions = json.loads(cards_row["quick_checks_json"]).get(topic_id) if cards_row else None
+    if not questions or not (0 <= question_index < len(questions)):
+        return None
+
+    is_correct = selected_index == questions[question_index]["correct_index"]
+    conn.execute(
+        """
+        INSERT INTO quiz_answers (user_id, document_id, topic_id, question_index, selected_index, is_correct, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, document_id, topic_id, question_index)
+        DO UPDATE SET selected_index = excluded.selected_index, is_correct = excluded.is_correct, updated_at = CURRENT_TIMESTAMP
+        """,
+        (user_id, document_id, topic_id, question_index, selected_index, int(is_correct)),
+    )
+    conn.commit()
+    return {"correct": is_correct}
 
 
 # --- LLM layer (step 5) -----------------------------------------------------

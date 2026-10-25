@@ -177,6 +177,7 @@ class _FakeJobProvider:
                         "correct_index": 0,
                         "explanation": "They produce energy.",
                         "card_index": 0,
+                        "other_options_are_clearly_wrong": True,
                     }
                 ],
             }
@@ -204,6 +205,88 @@ def test_enhancement_job_updates_document_and_is_cached(client):
     calls_before = fake_provider.calls
     jobs_module._run_job(document_id, flask_app_module.DB_PATH, fake_provider)
     assert fake_provider.calls == calls_before
+
+
+# ---------------------------------------------------------------------------
+# Quiz-answer persistence: survives a reload, server checks correctness itself
+# ---------------------------------------------------------------------------
+
+
+def _save_quiz_answer(client, token, document_id, topic_id="topic-1", question_index=0, selected_index=0):
+    return client.patch(
+        f"/api/documents/{document_id}/quiz-answers",
+        json={"topic_id": topic_id, "question_index": question_index, "selected_index": selected_index},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+def test_quiz_answer_is_saved_and_survives_reload(client):
+    token, document_id = _register_and_save(client, "quizsave@example.com")
+    client.patch("/api/me/settings", json={"ai_consent": "accepted"}, headers={"Authorization": f"Bearer {token}"})
+    jobs_module._run_job(document_id, flask_app_module.DB_PATH, _FakeJobProvider())
+
+    response = _save_quiz_answer(client, token, document_id, selected_index=0)
+    assert response.status_code == 200
+    assert response.get_json() == {"correct": True}
+
+    # "Reload" is just fetching the document detail again — a fresh request,
+    # no in-memory state carried over.
+    detail = client.get(f"/api/documents/{document_id}", headers={"Authorization": f"Bearer {token}"}).get_json()
+    assert detail["quiz_answers"]["topic-1"] == [0]
+
+
+def test_quiz_answer_reports_incorrect_without_trusting_the_client(client):
+    token, document_id = _register_and_save(client, "quizwrong@example.com")
+    client.patch("/api/me/settings", json={"ai_consent": "accepted"}, headers={"Authorization": f"Bearer {token}"})
+    jobs_module._run_job(document_id, flask_app_module.DB_PATH, _FakeJobProvider())
+
+    response = _save_quiz_answer(client, token, document_id, selected_index=1)  # "Store water" — wrong
+    assert response.status_code == 200
+    assert response.get_json() == {"correct": False}
+
+
+def test_quiz_answer_can_be_changed_and_keeps_latest(client):
+    token, document_id = _register_and_save(client, "quizchange@example.com")
+    client.patch("/api/me/settings", json={"ai_consent": "accepted"}, headers={"Authorization": f"Bearer {token}"})
+    jobs_module._run_job(document_id, flask_app_module.DB_PATH, _FakeJobProvider())
+
+    _save_quiz_answer(client, token, document_id, selected_index=1)
+    second = _save_quiz_answer(client, token, document_id, selected_index=0)
+    assert second.get_json() == {"correct": True}
+
+    detail = client.get(f"/api/documents/{document_id}", headers={"Authorization": f"Bearer {token}"}).get_json()
+    assert detail["quiz_answers"]["topic-1"] == [0]
+
+
+def test_quiz_answer_for_nonexistent_question_is_rejected(client):
+    token, document_id = _register_and_save(client, "quizbad@example.com")
+    client.patch("/api/me/settings", json={"ai_consent": "accepted"}, headers={"Authorization": f"Bearer {token}"})
+    jobs_module._run_job(document_id, flask_app_module.DB_PATH, _FakeJobProvider())
+
+    response = _save_quiz_answer(client, token, document_id, question_index=5)
+    assert response.status_code == 400
+
+
+def test_quiz_answer_on_other_users_document_is_rejected(client):
+    token, document_id = _register_and_save(client, "quizowner@example.com")
+    client.patch("/api/me/settings", json={"ai_consent": "accepted"}, headers={"Authorization": f"Bearer {token}"})
+    jobs_module._run_job(document_id, flask_app_module.DB_PATH, _FakeJobProvider())
+
+    other_token, _ = _register_and_save(client, "quizintruder@example.com")
+    response = _save_quiz_answer(client, other_token, document_id)
+    assert response.status_code == 404
+
+
+def test_quiz_answers_included_in_my_materials_list(client):
+    token, document_id = _register_and_save(client, "quizlist@example.com")
+    client.patch("/api/me/settings", json={"ai_consent": "accepted"}, headers={"Authorization": f"Bearer {token}"})
+    jobs_module._run_job(document_id, flask_app_module.DB_PATH, _FakeJobProvider())
+    _save_quiz_answer(client, token, document_id, selected_index=0)
+
+    listing = client.get("/api/documents", headers={"Authorization": f"Bearer {token}"}).get_json()
+    doc = next(d for d in listing if d["id"] == document_id)
+    assert doc["quiz_answered_count"] == 1
+    assert doc["quiz_correct_count"] == 1
 
 
 # ---------------------------------------------------------------------------

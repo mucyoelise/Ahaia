@@ -15,7 +15,6 @@ import {
   FiCheck,
   FiHelpCircle,
   FiBookmark,
-  FiX,
 } from 'react-icons/fi';
 import {
   useReelStore,
@@ -27,6 +26,9 @@ import {
   BOTTOM_ACTIONS_HEIGHT,
   BOTTOM_ZONE_HEIGHT,
 } from '@/app/store/useReelStore';
+import { useAuthStore } from '@/app/store/useAuthStore';
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
 interface ReelProps {
   item: PlaybackItem;
@@ -75,8 +77,27 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
     quizAnswers,
     answerQuizQuestion,
     jumpToCardByGroupId,
+    documentId,
   } = useReelStore();
+  const token = useAuthStore((state) => state.token);
   const shouldReduceMotion = useReducedMotion();
+
+  // Quick-check answers are saved immediately on each tap — unlike card status,
+  // which only syncs locally today — so "Quick checks: X of Y correct" survives
+  // a reload. Silently skipped when there's no saved document to attach to yet
+  // (an unsaved/anonymous session); the local answer still shows right away.
+  const handleAnswerQuiz = (topicId: string, questionIndex: number, selectedIndex: number) => {
+    answerQuizQuestion(topicId, questionIndex, selectedIndex);
+    if (!documentId || !token) return;
+    fetch(`${API_URL}/api/documents/${documentId}/quiz-answers`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ topic_id: topicId, question_index: questionIndex, selected_index: selectedIndex }),
+    }).catch(() => {
+      // Saving the quiz answer failing silently is fine — the student still sees
+      // their answer this session; it just won't survive a reload this once.
+    });
+  };
 
   const card = item.kind === 'card' ? item.card : null;
   const enhanced = card?.enhanced || null;
@@ -266,7 +287,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             topic={item.topic}
             color={color}
             answers={quizAnswers[item.topic.id] || []}
-            onAnswer={(questionIndex, selectedIndex) => answerQuizQuestion(item.topic.id, questionIndex, selectedIndex)}
+            onAnswer={(questionIndex, selectedIndex) => handleAnswerQuiz(item.topic.id, questionIndex, selectedIndex)}
             onReviewCard={(gid) => jumpToCardByGroupId(gid)}
             onMarkConfused={(gid) => setCardStatus(gid, 'confused')}
             contentTop={CONTENT_TOP}

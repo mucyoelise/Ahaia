@@ -14,15 +14,24 @@ ever lost — only the "in progress" status resets to not_started.
 
 import sqlite3
 import threading
+import time
 
 import documents_store as docstore
 
 from . import service
-from .errors import LLMError
+from .errors import LLMError, RateLimitExhaustedError
 from .provider import get_provider
 
 _lock = threading.Lock()
 _jobs = {}  # document_id -> {"status": ..., "total_topics": ..., "completed_topics": ...}
+
+# A sustained free-tier rate limit (every model in the fallback chain exhausted)
+# usually clears within its own per-minute window. Rather than give up on a
+# topic the first time this happens, wait and try that same topic again a
+# couple more times before falling back to its original, un-enhanced cards —
+# this is the "job resumes automatically" behavior, no student action needed.
+TOPIC_RETRY_ATTEMPTS = 3
+TOPIC_RETRY_BACKOFF_SECONDS = 20
 
 
 def get_job_status(document_id: int) -> dict:
@@ -75,7 +84,7 @@ def _run_job(document_id: int, db_path: str, provider) -> None:
 
             if not already_done:
                 try:
-                    result = service.enhance_topic(provider, topic)
+                    result = _enhance_topic_with_retries(document_id, provider, topic)
                     enhancement.update(result["cards"])
                     quick_checks[topic["id"]] = result["quick_check"]
                     docstore.save_enhancement_state(conn, document_id, enhancement, quick_checks)
@@ -84,11 +93,33 @@ def _run_job(document_id: int, db_path: str, provider) -> None:
                 except Exception:
                     pass  # one topic's unexpected failure must never crash the whole job
 
-            _set_job(document_id, completed_topics=index + 1)
+            # Always back to "running" here: a topic that just finished retrying
+            # through a rate limit must not leave the job stuck on "rate_limited"
+            # once it's moved on, whether that topic succeeded or gave up.
+            _set_job(document_id, status="running", completed_topics=index + 1)
 
         _set_job(document_id, status="done")
     finally:
         conn.close()
+
+
+def _enhance_topic_with_retries(document_id: int, provider, topic: dict) -> dict:
+    """Calls service.enhance_topic, and if every model in the provider's own
+    fallback chain is still rate-limited, waits out the free-tier per-minute
+    window and tries this same topic again (a few times) before giving up.
+    While waiting, the job status flips to "rate_limited" so the frontend can
+    show a calm "AI is busy" message instead of looking stalled."""
+    for attempt in range(TOPIC_RETRY_ATTEMPTS):
+        try:
+            result = service.enhance_topic(provider, topic)
+            if attempt > 0:
+                _set_job(document_id, status="running")
+            return result
+        except RateLimitExhaustedError:
+            if attempt == TOPIC_RETRY_ATTEMPTS - 1:
+                raise
+            _set_job(document_id, status="rate_limited")
+            time.sleep(TOPIC_RETRY_BACKOFF_SECONDS)
 
 
 def request_explain_simpler(db_path: str, document_id: int, group_id: str, level: int):
