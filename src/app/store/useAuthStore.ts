@@ -28,7 +28,23 @@ export const useAuthStore = create<AuthStore>()(
     }),
     {
       name: 'ahaia-auth',
-      onRehydrateStorage: () => () => useAuthStore.setState({ hydrated: true }),
+      // `hydrated` itself is never persisted — it only means "localStorage has been read".
+      partialize: (state) => ({ token: state.token, user: state.user }),
     },
   ),
 );
+
+// localStorage is synchronous, so rehydration can finish while create() above is
+// still running — a callback referencing useAuthStore inside the persist options
+// then hits it before it's assigned and `hydrated` never becomes true (a hard
+// reload of /library sat on "Loading your materials..." forever). Setting it from
+// out here works whether hydration already finished or happens later.
+// Browser only: during server rendering there's no localStorage, zustand doesn't
+// attach `.persist` at all, and `hydrated` must stay false anyway.
+if (typeof window !== 'undefined' && useAuthStore.persist) {
+  if (useAuthStore.persist.hasHydrated()) {
+    useAuthStore.setState({ hydrated: true });
+  } else {
+    useAuthStore.persist.onFinishHydration(() => useAuthStore.setState({ hydrated: true }));
+  }
+}

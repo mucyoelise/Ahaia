@@ -10,6 +10,7 @@ import {
   countConfused,
   countSaved,
   countQuizStats,
+  saveReadingPosition,
   HEADER_ZONE_HEIGHT,
   BOTTOM_ZONE_HEIGHT,
 } from '@/app/store/useReelStore';
@@ -95,19 +96,28 @@ const ReelPlayer: React.FC = () => {
 
   // Debounced position save — only for a real (non-review) session on a saved,
   // logged-in document. Not on every millisecond: waits for navigation to settle.
+  // (Closing the player saves immediately — see closePlayer in the store.)
   useEffect(() => {
     if (reviewMode || !documentId || !token || finished) return;
-    const timer = setTimeout(() => {
-      fetch(`${API_URL}/api/documents/${documentId}/position`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ last_card_index: currentIndex }),
-      }).catch(() => {
-        // Position sync failing silently is fine — it's just a convenience resume point.
-      });
-    }, POSITION_SAVE_DEBOUNCE_MS);
+    const timer = setTimeout(() => saveReadingPosition(), POSITION_SAVE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [currentIndex, documentId, token, reviewMode, finished]);
+
+  // Leaving without closing the player — switching tabs/apps, locking the phone,
+  // closing the tab — would otherwise lose up to the last 1.5s of navigation.
+  // keepalive lets the request finish while the page goes away.
+  useEffect(() => {
+    const saveNow = () => saveReadingPosition({ keepalive: true });
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') saveNow();
+    };
+    window.addEventListener('pagehide', saveNow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', saveNow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   // Fetch the first "explain it simpler" level as soon as the sheet opens.
   useEffect(() => {
@@ -383,7 +393,8 @@ const ReelPlayer: React.FC = () => {
                 onClick={reviewMode ? exitReviewMode : restart}
                 className="h-11 px-5 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
               >
-                {reviewMode ? 'Back to document' : 'Start over'}
+                {/* Only rewinds — marks are kept. Wiping progress is "Reset my progress" in My Materials. */}
+                {reviewMode ? 'Back to document' : 'Restart from card 1'}
               </button>
               <button
                 type="button"

@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import { useAuthStore } from './useAuthStore';
+import { createProgressSyncQueue, SendResult, SyncPayload } from './progressSync';
 
 // Mirrors the backend's /api/documents/chunk and /api/documents/:id responses
 // (backend/chunking, backend/documents_store.py). There is exactly one chunking
@@ -121,6 +123,7 @@ export interface SavedDocumentDetail {
   topics: Topic[];
   warnings: DocumentWarning[];
   last_card_index: number;
+  last_position: PositionAnchor | null;
   quiz_answers: Record<string, (number | null)[]>;
 }
 
@@ -240,6 +243,189 @@ function countLogicalCards(topics: Topic[], predicate: (card: StudyCard) => bool
   return seen.size;
 }
 
+// --- Background sync of study actions (card marks + quiz answers) ----------
+// Got it / Confused / Save → PATCH .../progress, quick-check answers →
+// PATCH .../quiz-answers. Both go through one retrying queue (progressSync.ts).
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
+const SYNC_REQUEST_TIMEOUT_MS = 10000;
+
+async function sendSyncPayload(documentId: number, payload: SyncPayload): Promise<SendResult> {
+  const token = useAuthStore.getState().token;
+  if (!token) return 'drop'; // logged out since the change — nowhere to save it
+
+  const [path, body] =
+    payload.kind === 'card'
+      ? ['progress', { group_id: payload.groupId, status: payload.status, saved: payload.saved }]
+      : [
+          'quiz-answers',
+          { topic_id: payload.topicId, question_index: payload.questionIndex, selected_index: payload.selectedIndex },
+        ];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SYNC_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${API_URL}/api/documents/${documentId}/${path}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (response.ok) return 'ok';
+    if (response.status >= 500 || response.status === 408 || response.status === 429) return 'retry';
+    console.warn(`Saving ${path} for document ${documentId} was rejected (${response.status}); not retrying.`);
+    return 'drop';
+  } catch {
+    return 'retry';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const progressQueue = createProgressSyncQueue({
+  send: sendSyncPayload,
+  onFailingChange: (failing) => useReelStore.setState({ progressSyncFailing: failing }),
+});
+
+// Cards marked before the document has a server id (the save request right after
+// upload is still in flight) — sent from attachSavedDocumentId once it arrives.
+const unsavedChangedGroups = new Set<string>();
+
+function snapshotForGroup(topics: Topic[], groupId: string) {
+  for (const topic of topics) {
+    const card = topic.cards.find((c) => c.group_id === groupId);
+    if (card) return { status: card.status, saved: card.saved };
+  }
+  return null;
+}
+
+function localProgressByGroup(topics: Topic[]) {
+  const result = new Map<string, { status: CardStatus; saved: boolean }>();
+  topics.forEach((topic) =>
+    topic.cards.forEach((card) => result.set(card.group_id, { status: card.status, saved: card.saved }))
+  );
+  return result;
+}
+
+function pendingCardProgress(documentId: number) {
+  const result = new Map<string, { status: CardStatus; saved: boolean }>();
+  progressQueue.pendingFor(documentId).forEach((payload) => {
+    if (payload.kind === 'card') result.set(payload.groupId, { status: payload.status, saved: payload.saved });
+  });
+  return result;
+}
+
+// Server quiz answers, with any answers still waiting to be sent laid over them.
+function withPendingQuizAnswers(documentId: number, answers: Record<string, (number | null)[]>) {
+  const merged: Record<string, (number | null)[]> = {};
+  Object.entries(answers || {}).forEach(([topicId, list]) => (merged[topicId] = [...list]));
+  progressQueue.pendingFor(documentId).forEach((payload) => {
+    if (payload.kind !== 'quiz') return;
+    const list = merged[payload.topicId] || [];
+    while (list.length <= payload.questionIndex) list.push(null);
+    list[payload.questionIndex] = payload.selectedIndex;
+    merged[payload.topicId] = list;
+  });
+  return merged;
+}
+
+function overlayProgress(topics: Topic[], progress: Map<string, { status: CardStatus; saved: boolean }>): Topic[] {
+  if (progress.size === 0) return topics;
+  return topics.map((topic) => ({
+    ...topic,
+    cards: topic.cards.map((card) => {
+      const local = progress.get(card.group_id);
+      return local ? { ...card, status: local.status, saved: local.saved } : card;
+    }),
+  }));
+}
+
+function queueProgressSync(documentId: number | null, topics: Topic[], groupId: string) {
+  const snapshot = snapshotForGroup(topics, groupId);
+  if (!snapshot) return;
+  if (documentId) {
+    progressQueue.enqueue(documentId, { kind: 'card', groupId, ...snapshot });
+  } else {
+    unsavedChangedGroups.add(groupId);
+  }
+}
+
+// Waits (up to timeoutMs) for queued changes to reach the server — used before
+// reading progress back (My Materials counts, reopening a document) so a student
+// who taps "Got it" and immediately leaves doesn't see a stale count.
+export function flushPendingSync(timeoutMs = 3000): Promise<void> {
+  return Promise.race([progressQueue.flush(), new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))]);
+}
+
+// Before "Reset my progress" resets a document on the server: drop its unsent
+// changes and let any request already in flight finish first, so neither can land
+// after the reset and quietly re-mark a card the student just cleared.
+export async function discardPendingSync(documentId: number): Promise<void> {
+  progressQueue.discard(documentId);
+  lastSavedPositionKey = null;
+  await flushPendingSync();
+}
+
+// --- Reading position -------------------------------------------------------
+// Saved by identity (which card part / topic intro / quick check), with the flat
+// index only as a fallback: AI quick-check items get inserted between topics after
+// enhancement finishes, which shifts every later index by one per topic.
+
+export type PositionAnchor =
+  | { kind: 'card'; group_id: string; part_number: number }
+  | { kind: 'topic_intro' | 'quiz_check'; topic_id: string };
+
+function positionAnchor(item: PlaybackItem | undefined): PositionAnchor | null {
+  if (!item) return null;
+  if (item.kind === 'card') return { kind: 'card', group_id: item.card.group_id, part_number: item.card.part_number };
+  return { kind: item.kind, topic_id: item.topic.id };
+}
+
+function resolvePositionIndex(items: PlaybackItem[], anchor: PositionAnchor | null | undefined, fallbackIndex: number) {
+  if (anchor) {
+    const index = items.findIndex((item) =>
+      anchor.kind === 'card'
+        ? item.kind === 'card' && item.card.group_id === anchor.group_id && item.card.part_number === anchor.part_number
+        : item.kind === anchor.kind && item.topic.id === anchor.topic_id
+    );
+    if (index >= 0) return index;
+  }
+  return Math.min(Math.max(0, fallbackIndex), Math.max(0, items.length - 1));
+}
+
+// Last position actually sent, so closing the player right after the debounced
+// save (or pagehide right after close) doesn't send the same thing twice.
+let lastSavedPositionKey: string | null = null;
+
+// Saves where the student is in the document. `keepalive` lets the request finish
+// even while the page is being hidden or unloaded (tab closed, phone locked).
+// Review mode and the "finished" screen never overwrite the real reading position.
+export function saveReadingPosition(options: { keepalive?: boolean } = {}) {
+  const { documentId, reviewMode, finished, isPlayerOpen, currentIndex, playbackItems } = useReelStore.getState();
+  const token = useAuthStore.getState().token;
+  if (!documentId || !token || reviewMode || finished || !isPlayerOpen) return;
+
+  const anchor = positionAnchor(playbackItems[currentIndex]);
+  const key = `${documentId}:${currentIndex}:${JSON.stringify(anchor)}`;
+  if (key === lastSavedPositionKey) return;
+  lastSavedPositionKey = key;
+
+  fetch(`${API_URL}/api/documents/${documentId}/position`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ last_card_index: currentIndex, position: anchor }),
+    keepalive: !!options.keepalive,
+  })
+    .then((response) => {
+      if (!response.ok && lastSavedPositionKey === key) lastSavedPositionKey = null;
+    })
+    .catch(() => {
+      // A convenience resume point — not worth a warning. Clearing the key lets the
+      // next navigation or close try again.
+      if (lastSavedPositionKey === key) lastSavedPositionKey = null;
+    });
+}
+
 interface ReelStore {
   inputContent: string;
   documentMeta: ChunkedDocumentMeta | null;
@@ -268,6 +454,10 @@ interface ReelStore {
   enhancementStatus: { status: string; total_topics: number; completed_topics: number };
   quizAnswers: Record<string, (number | null)[]>;
   explainSheet: ExplainSheetState;
+
+  // True once a Got it / Confused / Save change has failed to reach the server
+  // twice in a row; cleared as soon as a background retry succeeds.
+  progressSyncFailing: boolean;
 
   // Actions
   setInputContent: (content: string) => void;
@@ -369,10 +559,12 @@ export const useReelStore = create<ReelStore>()(
       enhancementStatus: { status: 'not_started', total_topics: 0, completed_topics: 0 },
       quizAnswers: {},
       explainSheet: CLOSED_EXPLAIN_SHEET,
+      progressSyncFailing: false,
 
       setInputContent: (content) => set({ inputContent: content }),
 
       loadFreshChunk: (response) => {
+        unsavedChangedGroups.clear();
         const topics = withEmptyProgress(response.topics);
         set({
           documentMeta: response.document,
@@ -393,15 +585,30 @@ export const useReelStore = create<ReelStore>()(
         });
       },
 
-      attachSavedDocumentId: (id) => set({ documentId: id }),
+      // Anything the student marked while the save request was still in flight is
+      // sent now that there's a document to attach it to.
+      attachSavedDocumentId: (id) => {
+        set({ documentId: id });
+        const { topics } = get();
+        unsavedChangedGroups.forEach((groupId) => {
+          const snapshot = snapshotForGroup(topics, groupId);
+          if (snapshot) progressQueue.enqueue(id, { kind: 'card', groupId, ...snapshot });
+        });
+        unsavedChangedGroups.clear();
+      },
 
+      // Statuses come from the server (detail.topics), except for changes still
+      // waiting to be sent — those overlay it, so a reload mid-retry never shows
+      // the older server value.
       loadSavedDocument: (detail, startIndex) => {
-        const topics = withEmptyProgress(detail.topics);
+        unsavedChangedGroups.clear();
+        const topics = overlayProgress(withEmptyProgress(detail.topics), pendingCardProgress(detail.id));
         const playbackItems = buildPlaybackItems(topics);
-        const resumeIndex = Math.min(
-          Math.max(0, startIndex ?? detail.last_card_index ?? 0),
-          Math.max(0, playbackItems.length - 1)
-        );
+        const resumeIndex =
+          startIndex !== undefined
+            ? resolvePositionIndex(playbackItems, null, startIndex)
+            : resolvePositionIndex(playbackItems, detail.last_position, detail.last_card_index ?? 0);
+        lastSavedPositionKey = null;
         const resumeItem = playbackItems[resumeIndex];
         const welcomeBackMessage =
           resumeIndex > 0 && resumeItem
@@ -425,13 +632,14 @@ export const useReelStore = create<ReelStore>()(
           reviewMode: false,
           explainSheet: CLOSED_EXPLAIN_SHEET,
           enhancementStatus: { status: 'not_started', total_topics: 0, completed_topics: 0 },
-          quizAnswers: detail.quiz_answers || {},
+          quizAnswers: withPendingQuizAnswers(detail.id, detail.quiz_answers || {}),
         });
       },
 
       dismissWelcomeBack: () => set({ welcomeBackMessage: null }),
 
       clearChunkedDocument: () => {
+        unsavedChangedGroups.clear();
         set({
           documentMeta: null,
           documentId: null,
@@ -464,7 +672,12 @@ export const useReelStore = create<ReelStore>()(
         startPlayer(index >= 0 ? index : 0);
       },
 
-      closePlayer: () => set({ isPlayerOpen: false, isPlaying: false, notesSheetOpen: false, reviewMode: false, explainSheet: CLOSED_EXPLAIN_SHEET }),
+      // Position is saved right here, before reviewMode/isPlayerOpen are reset — not
+      // left to the player's 1.5s debounce, which closing would cancel.
+      closePlayer: () => {
+        saveReadingPosition();
+        set({ isPlayerOpen: false, isPlaying: false, notesSheetOpen: false, reviewMode: false, explainSheet: CLOSED_EXPLAIN_SHEET });
+      },
 
       activeItems: () => {
         const { reviewMode, reviewPlaybackItems, playbackItems } = get();
@@ -519,6 +732,7 @@ export const useReelStore = create<ReelStore>()(
 
       // Status/saved apply to the whole logical card (group_id) — every continuation
       // part shares one status, so a change here touches all of them at once.
+      // The UI updates immediately; syncing to the server happens in the background.
       setCardStatus: (groupId, status) => {
         set((state) => {
           const topics = state.topics.map((topic) => ({
@@ -531,6 +745,7 @@ export const useReelStore = create<ReelStore>()(
             reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics) : state.reviewPlaybackItems,
           };
         });
+        queueProgressSync(get().documentId, get().topics, groupId);
       },
 
       toggleCardSaved: (groupId) => {
@@ -545,6 +760,7 @@ export const useReelStore = create<ReelStore>()(
             reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics) : state.reviewPlaybackItems,
           };
         });
+        queueProgressSync(get().documentId, get().topics, groupId);
       },
 
       enterReviewMode: () => {
@@ -568,13 +784,25 @@ export const useReelStore = create<ReelStore>()(
       setEnhancementStatus: (status) => set({ enhancementStatus: status }),
 
       // Merges freshly-polled topics (with any newly-arrived AI enhancement) into
-      // the live session without disturbing where the student currently is.
-      mergeEnhancedTopics: (topics) => {
-        set((state) => ({
-          topics,
-          playbackItems: buildPlaybackItems(topics),
-          reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics) : state.reviewPlaybackItems,
-        }));
+      // the live session without disturbing where the student currently is. The
+      // student's own marks are kept from local state: the poll may have been
+      // answered before their latest Got it / Confused reached the server. Newly
+      // arrived quick-check items shift later indices, so the current item is
+      // re-found by identity instead of keeping a now-wrong index.
+      mergeEnhancedTopics: (incoming) => {
+        set((state) => {
+          const topics = overlayProgress(incoming, localProgressByGroup(state.topics));
+          const playbackItems = buildPlaybackItems(topics);
+          const currentIndex = state.reviewMode
+            ? state.currentIndex
+            : resolvePositionIndex(playbackItems, positionAnchor(state.playbackItems[state.currentIndex]), state.currentIndex);
+          return {
+            topics,
+            playbackItems,
+            currentIndex,
+            reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics) : state.reviewPlaybackItems,
+          };
+        });
       },
 
       answerQuizQuestion: (topicId, questionIndex, selectedIndex) => {
@@ -586,6 +814,10 @@ export const useReelStore = create<ReelStore>()(
           next[questionIndex] = selectedIndex;
           return { quizAnswers: { ...state.quizAnswers, [topicId]: next } };
         });
+        // Quick checks only exist on saved documents (they come from AI enhancement),
+        // so there's always a documentId once a student can answer one.
+        const { documentId } = get();
+        if (documentId) progressQueue.enqueue(documentId, { kind: 'quiz', topicId, questionIndex, selectedIndex });
       },
 
       jumpToCardByGroupId: (groupId) => {

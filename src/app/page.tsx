@@ -28,8 +28,9 @@ import {
   FiAlertCircle,
 } from 'react-icons/fi';
 import { useAuthStore } from './store/useAuthStore';
-import { useReelStore, topicColor, ChunkResponse, SavedDocumentDetail } from './store/useReelStore';
+import { useReelStore, topicColor, ChunkResponse, SavedDocumentDetail, discardPendingSync } from './store/useReelStore';
 import ReelPlayer from './components/reels/ReelPlayer';
+import ProgressSyncNotice from './components/ui/ProgressSyncNotice';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -401,6 +402,7 @@ export default function HomePage() {
     if (!duplicatePrompt || !token) return;
     const { existing, freshChunk } = duplicatePrompt;
     try {
+      await discardPendingSync(existing.id);
       await fetch(`${API_URL}/api/documents/${existing.id}/reset`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
@@ -1104,6 +1106,7 @@ export default function HomePage() {
       <AnimatePresence>
         {isPlayerOpen && <ReelPlayer />}
       </AnimatePresence>
+      <ProgressSyncNotice />
 
       {/* Duplicate material prompt */}
       <AnimatePresence>
