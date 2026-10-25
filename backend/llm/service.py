@@ -1,10 +1,14 @@
 import json
+import logging
 import re
+import threading
 
 from chunking.pagination import paginate_card
 
 from . import prompts
 from .errors import LLMError
+
+logger = logging.getLogger(__name__)
 
 MAX_TITLE_CHARS = 120
 MAX_KEY_TERMS = 3
@@ -30,6 +34,104 @@ _VAGUE_QUESTION_PATTERNS = (
 
 def _looks_vague(question: str) -> bool:
     return any(pattern.search(question) for pattern in _VAGUE_QUESTION_PATTERNS)
+
+
+# --- Source grounding check -------------------------------------------------
+# A cheap, no-extra-API-call check that an explanation is actually *about* its
+# source card: most of its content words should appear in the source. It can't
+# catch a subtly wrong fact, but it does catch the worst case — a well-formed,
+# confident explanation of something else (wrong card, or made-up material).
+#
+# Bracketed text is ignored because the prompt asks for jargon to be defined in
+# parentheses ("glucose (a type of sugar)") — those definitions are *supposed*
+# to use words that aren't in the source.
+GROUNDING_MIN_OVERLAP = 0.5
+GROUNDING_MIN_CONTENT_WORDS = 4  # too few words to judge fairly — let it through
+_GROUNDING_PREFIX_CHARS = 5
+
+_BRACKETED = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+# Apostrophes and hyphens (incl. the non-breaking U+2011 some models emit) join a word.
+_WORD = re.compile(r"[^\W\d_]+(?:['’‐‑-][^\W\d_]+)*")
+
+# Function words, plus the everyday connective words any plain-language rewrite
+# leans on ("this means", "think of it like") — neither says anything about
+# whether the explanation is on-topic.
+_GROUNDING_STOPWORDS = frozenset(
+    """
+    a about above after again against all almost also always am an and any are aren around as at back be
+    because been before being below between both but by can cannot could did didn do does doesn doing don
+    down during each else even ever every few first for from further get gets getting give gives go goes
+    going got had has hasn have haven having he her here hers herself him himself his how however i if in
+    instead into is isn it its itself just keep keeps kind kinds less let like lot lots made make makes
+    making many may me means mean might more most much must my myself need needs never new no nor not now
+    of off often on once one only or other others our ours ourselves out over own part parts put rather
+    really same say says see seen she should simply simple since so some something sometimes still such
+    take takes than that the their theirs them themselves then there these they thing things think this
+    those though through thus to too two under until up upon us use used uses using very want was wasn way
+    ways we well were weren what when where whether which while who whom whose why will with within without
+    would yet you your yours yourself yourselves basically called call calls actually
+    """.split()
+)
+
+
+def _grounding_stem(word: str) -> str:
+    for suffix in ("ing", "ies", "es", "ed", "ly", "s"):
+        if len(word) > len(suffix) + 3 and word.endswith(suffix):
+            return word[: -len(suffix)]
+    return word
+
+
+def _content_words(text: str) -> list:
+    # "doesn't" → "doesn", "it's" → "it": contractions reduce to their (stop)word.
+    return [
+        word
+        for word in (w.lower().replace("’", "'").split("'")[0] for w in _WORD.findall(text))
+        if len(word) >= 3 and word not in _GROUNDING_STOPWORDS
+    ]
+
+
+def explanation_source_overlap(explanation: str, source_text: str):
+    """Fraction of the explanation's content words (outside brackets) that also
+    appear in the source, allowing for simple word-form differences ("doubles"
+    vs "doubling"). Returns None when there are too few words to judge."""
+    words = _content_words(_BRACKETED.sub(" ", explanation))
+    if len(words) < GROUNDING_MIN_CONTENT_WORDS:
+        return None
+
+    source_words = set(_content_words(source_text))
+    source_stems = {_grounding_stem(w) for w in source_words}
+    source_prefixes = {w[:_GROUNDING_PREFIX_CHARS] for w in source_words if len(w) >= _GROUNDING_PREFIX_CHARS + 1}
+
+    def in_source(word: str) -> bool:
+        if word in source_words or _grounding_stem(word) in source_stems:
+            return True
+        return len(word) >= _GROUNDING_PREFIX_CHARS + 1 and word[:_GROUNDING_PREFIX_CHARS] in source_prefixes
+
+    return sum(1 for w in words if in_source(w)) / len(words)
+
+
+def _is_grounded(explanation: str, source_text: str) -> bool:
+    overlap = explanation_source_overlap(explanation, source_text)
+    return overlap is None or overlap >= GROUNDING_MIN_OVERLAP
+
+
+# Running totals for this server process, included in every log line so the log
+# alone shows whether this is a real problem ("3 of 412") or not.
+_grounding_lock = threading.Lock()
+_grounding_stats = {"checked": 0, "low_overlap": 0, "rejected": 0}
+
+
+def get_grounding_stats() -> dict:
+    with _grounding_lock:
+        return dict(_grounding_stats)
+
+
+def _record_grounding(checked: int = 0, low_overlap: int = 0, rejected: int = 0) -> dict:
+    with _grounding_lock:
+        _grounding_stats["checked"] += checked
+        _grounding_stats["low_overlap"] += low_overlap
+        _grounding_stats["rejected"] += rejected
+        return dict(_grounding_stats)
 
 
 def build_card_text(card: dict) -> str:
@@ -99,21 +201,73 @@ def enhance_topic(provider, topic: dict) -> dict:
     if not groups:
         return {"cards": {}, "quick_check": []}
 
+    result = _request_enhancement(provider, topic["title"], groups)
+    if result is None:
+        result = _request_enhancement(provider, topic["title"], groups)
+    if result is None:
+        return {"cards": {}, "quick_check": []}
+
+    return _apply_grounding_check(provider, topic, groups, result)
+
+
+def _request_enhancement(provider, topic_title: str, groups: list):
     cards_block = "\n\n".join(
         prompts.ENHANCE_CARD_BLOCK_TEMPLATE.format(
             index=i, title_source=g["title_source"], title=g["title"], content_text=g["text"]
         )
         for i, g in enumerate(groups)
     )
-    user_prompt = prompts.ENHANCE_USER_PROMPT_TEMPLATE.format(topic_title=topic["title"], cards_block=cards_block)
-
+    user_prompt = prompts.ENHANCE_USER_PROMPT_TEMPLATE.format(topic_title=topic_title, cards_block=cards_block)
     raw = provider.complete_json(prompts.ENHANCE_SYSTEM_PROMPT, user_prompt)
-    result = _parse_and_validate_enhancement(raw, groups)
-    if result is None:
-        raw = provider.complete_json(prompts.ENHANCE_SYSTEM_PROMPT, user_prompt)
-        result = _parse_and_validate_enhancement(raw, groups)
+    return _parse_and_validate_enhancement(raw, groups)
 
-    return result or {"cards": {}, "quick_check": []}
+
+def _apply_grounding_check(provider, topic: dict, groups: list, result: dict) -> dict:
+    """Checks every enhanced explanation against its own source card. Cards that
+    fail get one retry (just those cards, in a smaller request); any that still
+    fail are dropped, so the student sees the original card instead."""
+    cards = result["cards"]
+    low = [g for g in groups if g["group_id"] in cards and not _is_grounded(cards[g["group_id"]]["explanation"], g["text"])]
+    totals = _record_grounding(checked=len(cards), low_overlap=len(low))
+    if not low:
+        return result
+
+    for g in low:
+        logger.warning(
+            "Grounding: explanation for %r (topic %r) shares too few words with its source "
+            "(overlap %.2f < %.2f) — retrying once. Process total so far: %d of %d explanations low.",
+            g["title"], topic["title"], explanation_source_overlap(cards[g["group_id"]]["explanation"], g["text"]),
+            GROUNDING_MIN_OVERLAP, totals["low_overlap"], totals["checked"],
+        )
+
+    retried = None
+    try:
+        retried = _request_enhancement(provider, topic["title"], low)
+    except LLMError:
+        pass  # the retry itself failed — the low-overlap cards simply fall back below
+
+    rejected = []
+    for g in low:
+        replacement = (retried or {}).get("cards", {}).get(g["group_id"])
+        if replacement and _is_grounded(replacement["explanation"], g["text"]):
+            cards[g["group_id"]] = replacement
+        else:
+            del cards[g["group_id"]]
+            rejected.append(g)
+
+    if rejected:
+        totals = _record_grounding(rejected=len(rejected))
+        rejected_ids = {g["group_id"] for g in rejected}
+        # A quick-check question written alongside an off-topic explanation is
+        # just as suspect, so it goes too.
+        result["quick_check"] = [q for q in result["quick_check"] if q["group_id"] not in rejected_ids]
+        logger.warning(
+            "Grounding: kept the original card for %s (topic %r) — explanation still off-source after retry. "
+            "Process total so far: %d rejected of %d explanations checked.",
+            ", ".join(repr(g["title"]) for g in rejected), topic["title"], totals["rejected"], totals["checked"],
+        )
+
+    return result
 
 
 def _parse_and_validate_enhancement(raw: str, groups: list):

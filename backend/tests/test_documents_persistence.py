@@ -264,6 +264,47 @@ def test_position_save_and_resume(client):
 
     detail = client.get(f"/api/documents/{document_id}", headers=_auth(token)).get_json()
     assert detail["last_card_index"] == 3
+    assert detail["last_position"] is None  # an index-only save (older client) has no anchor
+
+
+def test_position_anchor_by_group_id_and_part_round_trips(client):
+    token = _register(client, "student8b@example.com")
+    document_id = _save_document(client, token, content_hash="position-anchor-hash").get_json()["document"]["id"]
+
+    anchor = {"kind": "card", "group_id": "card-group-1", "part_number": 2}
+    response = client.patch(
+        f"/api/documents/{document_id}/position",
+        json={"last_card_index": 4, "position": anchor},
+        headers=_auth(token),
+    )
+    assert response.status_code == 200
+
+    detail = client.get(f"/api/documents/{document_id}", headers=_auth(token)).get_json()
+    assert detail["last_card_index"] == 4
+    assert detail["last_position"] == anchor
+
+    client.post(f"/api/documents/{document_id}/reset", headers=_auth(token))
+    detail = client.get(f"/api/documents/{document_id}", headers=_auth(token)).get_json()
+    assert detail["last_position"] is None  # reset clears the anchor along with the index
+
+
+def test_malformed_position_anchor_is_rejected(client):
+    token = _register(client, "student8c@example.com")
+    document_id = _save_document(client, token, content_hash="position-bad-anchor").get_json()["document"]["id"]
+
+    for bad in (
+        {"kind": "card", "group_id": "card-group-1"},  # no part_number
+        {"kind": "card", "group_id": "", "part_number": 1},
+        {"kind": "quiz_check"},  # no topic_id
+        {"kind": "something_else", "topic_id": "topic-1"},
+        "card-group-1",
+    ):
+        response = client.patch(
+            f"/api/documents/{document_id}/position",
+            json={"last_card_index": 1, "position": bad},
+            headers=_auth(token),
+        )
+        assert response.status_code == 400, bad
 
 
 # ---------------------------------------------------------------------------
