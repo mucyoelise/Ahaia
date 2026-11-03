@@ -486,7 +486,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
             transition={{ duration: shouldReduceMotion ? 0 : 0.2 }}
-            className="absolute inset-x-4 z-20 rounded-xl border border-amber-500/30 bg-[#1a1408]/95 px-4 py-3 text-center shadow-lg"
+            className="absolute inset-x-4 z-20 rounded-xl border border-amber-500/30 bg-surface/95 px-4 py-3 text-center shadow-lg"
             style={{ bottom: BOTTOM_ACTIONS_HEIGHT + BOTTOM_ZONE_HEIGHT + 8 }}
           >
             <p className="text-sm text-amber-200 font-medium">No problem, we&apos;ll bring this back in your review.</p>
@@ -538,7 +538,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             aria-label="Got it — mark this card understood"
             className={`flex-1 max-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               status === 'got_it'
-                ? 'bg-emerald-600 border-emerald-500 text-white'
+                ? 'bg-emerald-600 border-emerald-500 text-on-lime'
                 : 'bg-gray-800/60 border-white/10 text-white/80 hover:bg-gray-700/70'
             }`}
           >
@@ -555,7 +555,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             aria-label="Confused — mark this card for review"
             className={`flex-1 max-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               status === 'confused'
-                ? 'bg-amber-600 border-amber-500 text-white'
+                ? 'bg-amber-600 border-amber-500 text-on-accent'
                 : 'bg-gray-800/60 border-white/10 text-white/80 hover:bg-gray-700/70'
             }`}
           >
@@ -572,7 +572,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             aria-label="Save this card for revision"
             className={`flex-1 max-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               isSaved
-                ? 'bg-sky-600 border-sky-500 text-white'
+                ? 'bg-sky-600 border-sky-500 text-on-accent'
                 : 'bg-gray-800/60 border-white/10 text-white/80 hover:bg-gray-700/70'
             }`}
           >

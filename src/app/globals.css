@@ -2,19 +2,15 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Theme colours are defined in tailwind.config.js and switch with <html data-theme>. */
 :root {
-  --background: #000000;
-  --foreground: #ffffff;
-  --primary: #ff3040;
-  --secondary: #833ab4;
-  --accent: #fcaf45;
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
+  background: rgb(var(--canvas));
+  color: rgb(var(--ink));
   font-family: var(--font-sans), Arial, Helvetica, sans-serif;
 }
 
@@ -24,16 +20,16 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: #121212;
+  background: rgb(var(--canvas));
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #333;
+  background: rgb(var(--neutral-700));
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #555;
+  background: rgb(var(--neutral-600));
 }
 
 /* Animation classes */

@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useState, useId } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import ThemeToggle from '../components/ui/ThemeToggle';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   HiSparkles, 
@@ -156,7 +157,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#070b14] text-white flex flex-col relative overflow-hidden font-sans selection:bg-blue-600/30 selection:text-white">
+    <div className="min-h-screen bg-canvas text-white flex flex-col relative overflow-hidden font-sans selection:bg-blue-600/30 selection:text-white">
       {/* Background Decorative Ambient Glows */}
       <div className="absolute -top-32 -left-32 w-96 h-96 bg-blue-600/10 rounded-full blur-[120px] pointer-events-none" />
       <div className="absolute top-1/4 -right-24 w-[500px] h-[500px] bg-indigo-600/10 rounded-full blur-[140px] pointer-events-none" />
@@ -166,7 +167,7 @@ export default function LoginPage() {
       <div 
         className="absolute inset-0 opacity-[0.03] pointer-events-none"
         style={{
-          backgroundImage: `radial-gradient(circle at 1px 1px, #ffffff 1px, transparent 0)`,
+          backgroundImage: `radial-gradient(circle at 1px 1px, rgb(var(--ink)) 1px, transparent 0)`,
           backgroundSize: '36px 36px',
         }}
       />
@@ -184,6 +185,7 @@ export default function LoginPage() {
         </Link>
 
         <div className="flex items-center gap-4">
+          <ThemeToggle />
           <div className="hidden sm:flex items-center text-sm text-slate-400">
             <span>Don&apos;t have an account?</span>
             <Link 
@@ -229,9 +231,9 @@ export default function LoginPage() {
           </p>
 
           {/* Interactive Reel Mock Video Card */}
-          <div className="rounded-2xl bg-[#0c1220]/90 border border-blue-900/40 p-4 shadow-2xl relative overflow-hidden backdrop-blur-md">
+          <div className="rounded-2xl bg-panel/90 border border-blue-900/40 p-4 shadow-2xl relative overflow-hidden backdrop-blur-md">
             {/* Visual simulation screen */}
-            <div className="relative h-56 sm:h-64 rounded-xl overflow-hidden bg-gradient-to-br from-[#090e1c] via-[#0d162d] to-[#080d19] border border-blue-500/10 flex flex-col justify-between p-4 group">
+            <div className="relative h-56 sm:h-64 rounded-xl overflow-hidden bg-gradient-to-br from-panel via-surface to-panel border border-blue-500/10 flex flex-col justify-between p-4 group">
               {/* Top Tags inside visual simulation */}
               <div className="flex items-center justify-between z-10">
                 <span className="bg-slate-900/80 backdrop-blur-md border border-slate-700/60 text-slate-300 text-[11px] px-2.5 py-1 rounded-md font-mono">
@@ -247,12 +249,12 @@ export default function LoginPage() {
                 <svg className="w-full h-full opacity-60" viewBox="0 0 500 240">
                   <defs>
                     <linearGradient id="neuralGlow" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.8" />
-                      <stop offset="100%" stopColor="#818cf8" stopOpacity="0.2" />
+                      <stop offset="0%" stopColor="rgb(var(--pink-400))" stopOpacity="0.8" />
+                      <stop offset="100%" stopColor="rgb(var(--grape-400))" stopOpacity="0.2" />
                     </linearGradient>
                     <radialGradient id="centerGlow" cx="50%" cy="50%" r="50%">
-                      <stop offset="0%" stopColor="#2563eb" stopOpacity="0.3" />
-                      <stop offset="100%" stopColor="#2563eb" stopOpacity="0" />
+                      <stop offset="0%" stopColor="rgb(var(--grape-600))" stopOpacity="0.3" />
+                      <stop offset="100%" stopColor="rgb(var(--grape-600))" stopOpacity="0" />
                     </radialGradient>
                   </defs>
 
@@ -272,14 +274,14 @@ export default function LoginPage() {
                   </g>
 
                   {/* Node Dots with Glowing Rings */}
-                  <circle cx="120" cy="80" r="4" fill="#38bdf8" />
-                  <circle cx="140" cy="160" r="5" fill="#60a5fa" />
-                  <circle cx="180" cy="60" r="3" fill="#818cf8" />
-                  <circle cx="210" cy="120" r="6" fill="#38bdf8" className="animate-pulse" />
-                  <circle cx="290" cy="100" r="5" fill="#60a5fa" />
-                  <circle cx="280" cy="160" r="4" fill="#818cf8" />
-                  <circle cx="380" cy="70" r="5" fill="#38bdf8" />
-                  <circle cx="370" cy="150" r="4" fill="#60a5fa" />
+                  <circle cx="120" cy="80" r="4" fill="rgb(var(--pink-400))" />
+                  <circle cx="140" cy="160" r="5" fill="rgb(var(--grape-400))" />
+                  <circle cx="180" cy="60" r="3" fill="rgb(var(--grape-400))" />
+                  <circle cx="210" cy="120" r="6" fill="rgb(var(--pink-400))" className="animate-pulse" />
+                  <circle cx="290" cy="100" r="5" fill="rgb(var(--grape-400))" />
+                  <circle cx="280" cy="160" r="4" fill="rgb(var(--grape-400))" />
+                  <circle cx="380" cy="70" r="5" fill="rgb(var(--pink-400))" />
+                  <circle cx="370" cy="150" r="4" fill="rgb(var(--grape-400))" />
                 </svg>
 
                 {/* Subtle Neural Interface Label */}
@@ -300,7 +302,7 @@ export default function LoginPage() {
                   type="button"
                   onClick={() => setIsPlaying(!isPlaying)}
                   title={isPlaying ? "Pause stream" : "Play stream"}
-                  className="w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shadow-lg shadow-blue-500/40 transition-all hover:scale-110 active:scale-95 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  className="w-12 h-12 rounded-full bg-grape hover:brightness-110 text-on-accent flex items-center justify-center shadow-lg shadow-blue-500/40 transition-all hover:scale-110 active:scale-95 focus:outline-none focus:ring-2 focus:ring-blue-400"
                 >
                   {isPlaying ? (
                     <FiPause className="w-5 h-5" />
@@ -339,7 +341,7 @@ export default function LoginPage() {
           </div>
 
           {/* Streak & XP Gamification Card */}
-          <div className="rounded-xl bg-[#0e172a]/90 border border-amber-500/20 p-3.5 flex items-center justify-between shadow-lg">
+          <div className="rounded-xl bg-surface/90 border border-amber-500/20 p-3.5 flex items-center justify-between shadow-lg">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
                 <HiFire className="w-5 h-5" />
@@ -361,13 +363,13 @@ export default function LoginPage() {
           {/* Social Proof */}
           <div className="flex items-center gap-3 pt-1">
             <div className="flex -space-x-2">
-              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 border-2 border-[#070b14] flex items-center justify-center text-[10px] font-bold text-white">
+              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 border-2 border-canvas flex items-center justify-center text-[10px] font-bold text-on-accent">
                 A
               </div>
-              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-blue-500 to-cyan-500 border-2 border-[#070b14] flex items-center justify-center text-[10px] font-bold text-white">
+              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-blue-500 to-cyan-500 border-2 border-canvas flex items-center justify-center text-[10px] font-bold text-on-accent">
                 M
               </div>
-              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 border-2 border-[#070b14] flex items-center justify-center text-[9px] font-bold text-white">
+              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 border-2 border-canvas flex items-center justify-center text-[9px] font-bold text-on-lime">
                 QT
               </div>
             </div>
@@ -379,7 +381,7 @@ export default function LoginPage() {
 
         {/* Right Column: Secure Portal Login Card */}
         <div className="lg:col-span-5 w-full max-w-md mx-auto">
-          <div className="rounded-2xl bg-[#0a0f1d]/95 border border-slate-800 p-6 sm:p-8 backdrop-blur-xl shadow-2xl shadow-black/80 relative">
+          <div className="rounded-2xl bg-panel/95 border border-slate-800 p-6 sm:p-8 backdrop-blur-xl shadow-2xl shadow-shade/80 relative">
             {/* Card Header Tag */}
             <div className="flex items-center justify-between pb-1">
               <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-widest text-sky-400 uppercase">
@@ -407,7 +409,7 @@ export default function LoginPage() {
               <button
                 type="button"
                 onClick={() => handleSocialClick('Google')}
-                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-[#121929] hover:bg-[#1a233a] border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200 transition-colors"
+                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-surface hover:bg-raised border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200 transition-colors"
                 title="Sign in with Google"
               >
                 <FcGoogle className="w-4 h-4" />
@@ -417,7 +419,7 @@ export default function LoginPage() {
               <button
                 type="button"
                 onClick={() => handleSocialClick('GitHub')}
-                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-[#121929] hover:bg-[#1a233a] border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200 transition-colors"
+                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-surface hover:bg-raised border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200 transition-colors"
                 title="Sign in with GitHub"
               >
                 <FaGithub className="w-4 h-4" />
@@ -427,7 +429,7 @@ export default function LoginPage() {
               <button
                 type="button"
                 onClick={() => handleSocialClick('Apple')}
-                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-[#121929] hover:bg-[#1a233a] border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200 transition-colors"
+                className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-surface hover:bg-raised border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200 transition-colors"
                 title="Sign in with Apple"
               >
                 <FaApple className="w-4 h-4" />
@@ -438,7 +440,7 @@ export default function LoginPage() {
             {/* Divider */}
             <div className="relative flex items-center justify-center my-5">
               <div className="border-t border-slate-800 w-full" />
-              <span className="bg-[#0a0f1d] px-3 text-[10px] uppercase tracking-widest text-slate-500 font-semibold absolute">
+              <span className="bg-panel px-3 text-[10px] uppercase tracking-widest text-slate-500 font-semibold absolute">
                 OR CONTINUE WITH EMAIL
               </span>
             </div>
@@ -490,7 +492,7 @@ export default function LoginPage() {
                     placeholder="ada@computing.edu"
                     required
                     autoComplete="email"
-                    className="w-full bg-[#0e1628] border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
+                    className="w-full bg-surface border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
                   />
                 </div>
               </div>
@@ -522,7 +524,7 @@ export default function LoginPage() {
                     placeholder="••••••••••••••••"
                     required
                     autoComplete="current-password"
-                    className="w-full bg-[#0e1628] border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl pl-10 pr-10 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
+                    className="w-full bg-surface border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl pl-10 pr-10 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
                   />
                   <button
                     type="button"
@@ -546,7 +548,7 @@ export default function LoginPage() {
                     type="checkbox"
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
-                    className="w-4 h-4 rounded bg-[#0e1628] border-slate-700 text-blue-600 focus:ring-0 focus:ring-offset-0 cursor-pointer accent-blue-600"
+                    className="w-4 h-4 rounded bg-surface border-slate-700 text-blue-600 focus:ring-0 focus:ring-offset-0 cursor-pointer accent-blue-600"
                   />
                   <span>Remember this device for 30 days</span>
                 </label>
@@ -560,7 +562,7 @@ export default function LoginPage() {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-3 px-4 rounded-xl font-semibold text-sm text-white bg-blue-600 hover:bg-blue-500 active:scale-[0.99] transition-all shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed mt-2"
+                className="w-full py-3 px-4 rounded-xl font-semibold text-sm text-on-accent bg-grape hover:brightness-110 active:scale-[0.99] transition-all shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed mt-2"
               >
                 {loading ? (
                   <>
@@ -609,7 +611,7 @@ export default function LoginPage() {
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-[#0b101d] border border-slate-800 rounded-2xl p-6 max-w-sm w-full shadow-2xl relative"
+              className="bg-panel border border-slate-800 rounded-2xl p-6 max-w-sm w-full shadow-2xl relative"
             >
               <h3 className="text-lg font-bold text-white mb-1">Reset Password</h3>
               <p className="text-xs text-slate-400 mb-4">
@@ -629,7 +631,7 @@ export default function LoginPage() {
                     onChange={(e) => setResetEmail(e.target.value)}
                     placeholder="name@example.com"
                     required
-                    className="w-full bg-[#0e1628] border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none focus:border-blue-500"
+                    className="w-full bg-surface border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none focus:border-blue-500"
                   />
                   <div className="flex gap-2 justify-end pt-2">
                     <button
@@ -641,7 +643,7 @@ export default function LoginPage() {
                     </button>
                     <button
                       type="submit"
-                      className="px-4 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg shadow-sm"
+                      className="px-4 py-1.5 text-xs font-semibold bg-grape hover:brightness-110 text-on-accent rounded-lg shadow-sm"
                     >
                       Send Link
                     </button>

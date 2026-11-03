@@ -189,7 +189,7 @@ export default function LibraryPage() {
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-[#070b14] pb-24">
+    <div className="flex flex-col min-h-screen bg-canvas pb-24">
       <Header />
       <main className="flex-1 px-4 sm:px-8 py-8">
         <div className="w-full max-w-3xl mx-auto space-y-6">
@@ -201,7 +201,7 @@ export default function LibraryPage() {
           </div>
 
           {aiAvailable && (
-            <div className="flex items-center justify-between gap-3 rounded-xl bg-[#0b101f] border border-slate-800 px-4 py-3">
+            <div className="flex items-center justify-between gap-3 rounded-xl bg-panel border border-slate-800 px-4 py-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <FiCpu className="w-4 h-4 text-sky-400 shrink-0" />
                 <div className="min-w-0">
@@ -221,7 +221,7 @@ export default function LibraryPage() {
                 }`}
               >
                 <span
-                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                  className={`inline-block h-5 w-5 transform rounded-full bg-on-accent shadow transition-transform ${
                     aiConsent === 'accepted' ? 'translate-x-6' : 'translate-x-1'
                   }`}
                 />
@@ -232,12 +232,12 @@ export default function LibraryPage() {
           {isLoading ? (
             <div className="text-center text-slate-400 py-16 text-sm">Loading your materials...</div>
           ) : documents.length === 0 ? (
-            <div className="rounded-2xl bg-[#0b101f] border border-slate-800 p-10 text-center space-y-4">
+            <div className="rounded-2xl bg-panel border border-slate-800 p-10 text-center space-y-4">
               <FiBookOpen className="w-10 h-10 text-slate-600 mx-auto" />
               <p className="text-slate-300">Upload your lecture slides or notes to start studying.</p>
               <Link
                 href="/#chunker-studio"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-grape hover:brightness-110 text-on-accent text-sm font-semibold transition-colors"
               >
                 Go to Document Studio
               </Link>
@@ -248,7 +248,7 @@ export default function LibraryPage() {
                 const percent = doc.card_count > 0 ? Math.round((doc.understood_count / doc.card_count) * 100) : 0;
                 const hasReviewItems = doc.confused_count > 0 || doc.saved_count > 0;
                 return (
-                  <div key={doc.id} className="rounded-2xl bg-[#0b101f] border border-slate-800 p-5 space-y-4">
+                  <div key={doc.id} className="rounded-2xl bg-panel border border-slate-800 p-5 space-y-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         {renamingId === doc.id ? (
@@ -261,7 +261,7 @@ export default function LibraryPage() {
                                 if (e.key === 'Enter') submitRename(doc.id);
                                 if (e.key === 'Escape') setRenamingId(null);
                               }}
-                              className="w-full bg-[#111726] border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white outline-none focus:border-blue-500"
+                              className="w-full bg-surface border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white outline-none focus:border-blue-500"
                             />
                             <button
                               type="button"
@@ -326,7 +326,7 @@ export default function LibraryPage() {
                         type="button"
                         disabled={busyId === doc.id}
                         onClick={() => handleContinue(doc.id)}
-                        className="flex items-center gap-1.5 h-10 px-4 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                        className="flex items-center gap-1.5 h-10 px-4 rounded-full bg-grape hover:brightness-110 text-on-accent text-xs font-semibold transition-colors disabled:opacity-50"
                       >
                         <FiPlay className="w-3.5 h-3.5" />
                         Continue
@@ -345,7 +345,7 @@ export default function LibraryPage() {
                           type="button"
                           disabled={busyId === doc.id}
                           onClick={() => handleReview(doc.id)}
-                          className="flex items-center gap-1.5 h-10 px-4 rounded-full bg-amber-600/90 hover:bg-amber-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                          className="flex items-center gap-1.5 h-10 px-4 rounded-full bg-amber-600/90 hover:bg-amber-500 text-on-accent text-xs font-semibold transition-colors disabled:opacity-50"
                         >
                           <FiEye className="w-3.5 h-3.5" />
                           Review
@@ -372,7 +372,7 @@ export default function LibraryPage() {
             aria-modal="true"
             aria-labelledby="reset-progress-title"
             aria-describedby="reset-progress-description"
-            className="w-full max-w-sm rounded-2xl bg-[#0b101f] border border-slate-800 p-5 shadow-2xl"
+            className="w-full max-w-sm rounded-2xl bg-panel border border-slate-800 p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-2.5 mb-2">
@@ -401,7 +401,7 @@ export default function LibraryPage() {
               <button
                 type="button"
                 onClick={() => handleResetProgress(resetTarget.id)}
-                className="h-10 px-4 rounded-full bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                className="h-10 px-4 rounded-full bg-amber-600 hover:bg-amber-500 text-on-accent text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
               >
                 Reset my progress
               </button>
