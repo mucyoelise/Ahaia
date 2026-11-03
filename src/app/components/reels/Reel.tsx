@@ -74,6 +74,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
     quizAnswers,
     answerQuizQuestion,
     jumpToCardByGroupId,
+    aiAvailable,
   } = useReelStore();
   const shouldReduceMotion = useReducedMotion();
 
@@ -490,7 +491,9 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
           >
             <p className="text-sm text-amber-200 font-medium">No problem, we&apos;ll bring this back in your review.</p>
             <div className="flex items-center justify-center gap-4 mt-2">
-              {groupId && card && (
+              {/* No AI provider configured on the server → no button at all, rather
+                  than a button that can only ever end in an error. */}
+              {aiAvailable && groupId && card && (
                 <button
                   type="button"
                   onClick={(e) => {

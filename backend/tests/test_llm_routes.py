@@ -366,3 +366,82 @@ def test_explain_simpler_unknown_card_returns_404(client, monkeypatch):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert response.status_code == 404
+
+
+def test_explain_simpler_consent_error_says_whether_never_asked_or_declined(client):
+    token, document_id = _register_and_save(client, "explain5@example.com")
+    url = f"/api/documents/{document_id}/cards/card-group-1/explain-simpler"
+    headers = {"Authorization": f"Bearer {token}"}
+
+    never_asked = client.post(url, json={"level": 1}, headers=headers)
+    assert never_asked.status_code == 403
+    assert never_asked.get_json()["ai_consent"] is None
+
+    client.patch("/api/me/settings", json={"ai_consent": "declined"}, headers=headers)
+    declined = client.post(url, json={"level": 1}, headers=headers)
+    assert declined.status_code == 403
+    assert declined.get_json()["ai_consent"] == "declined"
+
+
+# ---------------------------------------------------------------------------
+# Explain simpler for a card that isn't saved (logged-out students)
+# ---------------------------------------------------------------------------
+
+CARD_PAYLOAD = {"title": "Organelles", "text": "The mitochondria is the powerhouse of the cell.", "level": 1}
+
+
+@pytest.fixture()
+def fresh_rate_limit():
+    flask_app_module._anonymous_explain_calls.clear()
+    yield
+    flask_app_module._anonymous_explain_calls.clear()
+
+
+def test_logged_out_explain_needs_session_consent_and_never_calls_ai_without_it(client, monkeypatch, fresh_rate_limit):
+    fake_provider = _FakeExplainProvider()
+    monkeypatch.setattr(jobs_module, "get_provider", lambda: fake_provider)
+
+    response = client.post("/api/ai/explain-simpler", json=CARD_PAYLOAD)
+    assert response.status_code == 403
+    assert response.get_json()["error"]["code"] == "ai_consent_required"
+    assert fake_provider.calls == 0  # nothing was sent to the AI
+
+
+def test_logged_out_explain_works_with_session_consent(client, monkeypatch, fresh_rate_limit):
+    fake_provider = _FakeExplainProvider()
+    monkeypatch.setattr(jobs_module, "get_provider", lambda: fake_provider)
+
+    response = client.post("/api/ai/explain-simpler", json={**CARD_PAYLOAD, "session_consent": "accepted"})
+    assert response.status_code == 200
+    assert response.get_json()["main_idea"] == "Mitochondria power cells."
+    assert fake_provider.calls == 1
+
+
+def test_logged_in_text_explain_uses_the_saved_account_choice_not_the_request(client, monkeypatch, fresh_rate_limit):
+    fake_provider = _FakeExplainProvider()
+    monkeypatch.setattr(jobs_module, "get_provider", lambda: fake_provider)
+    token, _ = _register_and_save(client, "explain6@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    client.patch("/api/me/settings", json={"ai_consent": "declined"}, headers=headers)
+
+    # A logged-in student who chose "original text only" can't be overridden by a request flag.
+    response = client.post("/api/ai/explain-simpler", json={**CARD_PAYLOAD, "session_consent": "accepted"}, headers=headers)
+    assert response.status_code == 403
+    assert response.get_json()["ai_consent"] == "declined"
+    assert fake_provider.calls == 0
+
+
+def test_logged_out_explain_is_rate_limited(client, monkeypatch, fresh_rate_limit):
+    monkeypatch.setattr(jobs_module, "get_provider", lambda: _FakeExplainProvider())
+    monkeypatch.setattr(flask_app_module, "ANONYMOUS_EXPLAIN_LIMIT", 2)
+    body = {**CARD_PAYLOAD, "session_consent": "accepted"}
+
+    assert client.post("/api/ai/explain-simpler", json=body).status_code == 200
+    assert client.post("/api/ai/explain-simpler", json=body).status_code == 200
+    assert client.post("/api/ai/explain-simpler", json=body).status_code == 429
+
+
+def test_logged_out_explain_rejects_oversized_text(client, monkeypatch, fresh_rate_limit):
+    monkeypatch.setattr(jobs_module, "get_provider", lambda: _FakeExplainProvider())
+    body = {**CARD_PAYLOAD, "text": "word " * 2000, "session_consent": "accepted"}
+    assert client.post("/api/ai/explain-simpler", json=body).status_code == 400

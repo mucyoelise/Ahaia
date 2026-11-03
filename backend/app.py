@@ -4,6 +4,8 @@ from dotenv import load_dotenv
 import sqlite3
 import random
 import os
+import threading
+import time
 from functools import wraps
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -15,7 +17,7 @@ load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 from extraction import extract_document, ExtractionError, MAX_UPLOAD_BYTES
 from chunking import chunk_extracted, chunk_pasted_text
 import documents_store as docstore
-from llm import get_provider, start_enhancement_job, get_job_status, request_explain_simpler
+from llm import get_provider, start_enhancement_job, get_job_status, request_explain_simpler, explain_simpler_for_text
 
 MASTERY_DECAY = 0.8
 MASTERY_IMPROVING_THRESHOLD = 0.5
@@ -936,20 +938,96 @@ def explain_card_simpler(user, document_id, group_id):
     conn.close()
 
     if settings["ai_consent"] != "accepted":
-        return _document_error_response(
-            "ai_consent_required", "AI simplification requires your consent first.", 403
-        )
+        return _consent_required_response(settings["ai_consent"])
 
     result, error_code = request_explain_simpler(DB_PATH, document_id, group_id, level)
     if error_code:
-        messages = {
-            "ai_disabled": "AI simplification isn't available right now.",
-            "not_found": "That card couldn't be found.",
-            "ai_unavailable": "The AI couldn't explain this right now. Please try again in a moment.",
-        }
-        status_codes = {"ai_disabled": 503, "not_found": 404, "ai_unavailable": 503}
-        return _document_error_response(error_code, messages[error_code], status_codes[error_code])
+        return _explain_error_response(error_code)
 
+    return jsonify(result)
+
+
+def _consent_required_response(current_consent):
+    # `ai_consent` tells the frontend which friendly prompt to show instead of an
+    # error: never asked (null) vs. previously chose original text only ("declined").
+    return jsonify({
+        "error": {"code": "ai_consent_required", "message": "AI simplification requires your consent first."},
+        "ai_consent": current_consent,
+    }), 403
+
+
+def _explain_error_response(error_code: str):
+    messages = {
+        "ai_disabled": "AI simplification isn't available right now.",
+        "not_found": "That card couldn't be found.",
+        "ai_unavailable": "The AI couldn't explain this right now. Please try again in a moment.",
+    }
+    status_codes = {"ai_disabled": 503, "not_found": 404, "ai_unavailable": 503}
+    return _document_error_response(error_code, messages[error_code], status_codes[error_code])
+
+
+# Explaining a card that isn't saved on the server — a logged-out student, or a
+# logged-in one whose document save failed. Anyone can call it, so the card text
+# is capped and calls are rate-limited per IP to protect the free-tier AI quota.
+EXPLAIN_TEXT_MAX_CHARS = 6000
+EXPLAIN_TITLE_MAX_CHARS = 300
+ANONYMOUS_EXPLAIN_LIMIT = 20
+ANONYMOUS_EXPLAIN_WINDOW_SECONDS = 10 * 60
+_anonymous_explain_calls = {}  # ip -> [timestamps]
+_anonymous_explain_lock = threading.Lock()
+
+
+def _anonymous_explain_allowed(ip: str) -> bool:
+    now = time.time()
+    with _anonymous_explain_lock:
+        recent = [t for t in _anonymous_explain_calls.get(ip, []) if now - t < ANONYMOUS_EXPLAIN_WINDOW_SECONDS]
+        if len(recent) >= ANONYMOUS_EXPLAIN_LIMIT:
+            _anonymous_explain_calls[ip] = recent
+            return False
+        recent.append(now)
+        _anonymous_explain_calls[ip] = recent
+        return True
+
+
+@app.route("/api/ai/explain-simpler", methods=["POST"])
+def explain_text_simpler():
+    payload = request.json or {}
+    level = payload.get("level", 1)
+    title = payload.get("title")
+    text = payload.get("text")
+    previous = payload.get("previous_explanation")
+    if level not in (1, 2):
+        return _document_error_response("invalid_level", "level must be 1 or 2.", 400)
+    if not isinstance(title, str) or not isinstance(text, str) or not text.strip():
+        return _document_error_response("invalid_card", "title and text are required.", 400)
+    if len(text) > EXPLAIN_TEXT_MAX_CHARS or len(title) > EXPLAIN_TITLE_MAX_CHARS:
+        return _document_error_response("card_too_long", "That card is too long to explain in one go.", 400)
+    if previous is not None and (not isinstance(previous, str) or len(previous) > EXPLAIN_TEXT_MAX_CHARS):
+        return _document_error_response("invalid_previous", "previous_explanation must be a short string.", 400)
+
+    user = get_token_user()
+    if user:
+        # Logged in: the saved account choice is what counts, same as everywhere else.
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        settings = docstore.get_user_settings(conn, user["id"])
+        conn.close()
+        if settings["ai_consent"] != "accepted":
+            return _consent_required_response(settings["ai_consent"])
+    else:
+        # Logged out: there's no account to store a choice on, so the student's
+        # choice for this browser session travels with the request. Nothing is sent
+        # to the AI unless they explicitly said yes in this session.
+        if payload.get("session_consent") != "accepted":
+            return _consent_required_response(None)
+        if not _anonymous_explain_allowed(request.remote_addr or "unknown"):
+            return _document_error_response(
+                "rate_limited", "Lots of explanations requested just now. Please try again in a few minutes.", 429
+            )
+
+    result, error_code = explain_simpler_for_text(title, text, level, previous)
+    if error_code:
+        return _explain_error_response(error_code)
     return jsonify(result)
 
 

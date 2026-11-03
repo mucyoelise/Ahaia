@@ -122,6 +122,22 @@ def _enhance_topic_with_retries(document_id: int, provider, topic: dict) -> dict
             time.sleep(TOPIC_RETRY_BACKOFF_SECONDS)
 
 
+def explain_simpler_for_text(title: str, text: str, level: int, previous_explanation: str = None):
+    """Same as request_explain_simpler, but for a card that isn't saved anywhere
+    (a logged-out student's session) — the card text comes from the request, and
+    nothing is cached. Returns (result, error_code); exactly one is None."""
+    provider = get_provider()
+    if provider is None:
+        return None, "ai_disabled"
+    try:
+        result = service.explain_simpler(provider, title, text, level, previous_explanation)
+    except LLMError:
+        return None, "ai_unavailable"
+    if result is None:
+        return None, "ai_unavailable"
+    return result, None
+
+
 def request_explain_simpler(db_path: str, document_id: int, group_id: str, level: int):
     """On-demand, synchronous — a single small card, not a batch, so no
     background thread needed. Returns (result, error_code); exactly one is None."""
