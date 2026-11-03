@@ -25,6 +25,11 @@ export interface ExplainLevel {
   main_idea: string;
 }
 
+// Why the explain sheet is asking before it sends anything to the AI:
+// never asked yet, chose "original text only" earlier, or logged out (no account
+// to remember a choice on — consent then lasts for this browser session).
+export type ExplainConsentPrompt = 'never_asked' | 'declined' | 'logged_out';
+
 export interface ExplainSheetState {
   open: boolean;
   groupId: string | null;
@@ -32,6 +37,9 @@ export interface ExplainSheetState {
   loading: boolean;
   error: string | null;
   levels: ExplainLevel[];
+  consentPrompt: ExplainConsentPrompt | null;
+  // "Not now" on a card with no lecturer's notes — show a gentle next step instead.
+  notNow: boolean;
 }
 
 const CLOSED_EXPLAIN_SHEET: ExplainSheetState = {
@@ -41,7 +49,20 @@ const CLOSED_EXPLAIN_SHEET: ExplainSheetState = {
   loading: false,
   error: null,
   levels: [],
+  consentPrompt: null,
+  notNow: false,
 };
+
+const SESSION_AI_CONSENT_KEY = 'ahaia-ai-session-consent';
+
+function readSessionAiConsent(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem(SESSION_AI_CONSENT_KEY) === 'accepted';
+  } catch {
+    return false;
+  }
+}
 
 export interface KeyTerm {
   term: string;
@@ -450,6 +471,11 @@ interface ReelStore {
   // Step 5: LLM layer
   aiAvailable: boolean;
   aiConsent: 'accepted' | 'declined' | null;
+  // False until /api/me/settings has answered — `aiConsent: null` alone can't tell
+  // "never asked" apart from "not loaded yet".
+  aiConsentLoaded: boolean;
+  // Logged-out students' "yes" for this browser session only (sessionStorage).
+  sessionAiConsent: boolean;
   simplifiedMode: boolean;
   enhancementStatus: { status: string; total_topics: number; completed_topics: number };
   quizAnswers: Record<string, (number | null)[]>;
@@ -487,6 +513,8 @@ interface ReelStore {
 
   setAiAvailable: (available: boolean) => void;
   setAiConsent: (consent: 'accepted' | 'declined' | null) => void;
+  clearAiConsent: () => void;
+  grantSessionAiConsent: () => void;
   setSimplifiedMode: (value: boolean) => void;
   toggleSimplifiedMode: () => void;
   setEnhancementStatus: (status: { status: string; total_topics: number; completed_topics: number }) => void;
@@ -499,6 +527,8 @@ interface ReelStore {
   setExplainSheetLoading: (loading: boolean) => void;
   setExplainSheetError: (error: string | null) => void;
   addExplainLevel: (level: ExplainLevel) => void;
+  setExplainConsentPrompt: (prompt: ExplainConsentPrompt | null) => void;
+  setExplainNotNow: () => void;
 }
 
 // localStorage can throw (private browsing, disabled storage, blocked cookies) — a
@@ -555,6 +585,8 @@ export const useReelStore = create<ReelStore>()(
 
       aiAvailable: false,
       aiConsent: null,
+      aiConsentLoaded: false,
+      sessionAiConsent: readSessionAiConsent(),
       simplifiedMode: true, // "By default, show the simplified version" once it exists
       enhancementStatus: { status: 'not_started', total_topics: 0, completed_topics: 0 },
       quizAnswers: {},
@@ -778,7 +810,16 @@ export const useReelStore = create<ReelStore>()(
       },
 
       setAiAvailable: (available) => set({ aiAvailable: available }),
-      setAiConsent: (consent) => set({ aiConsent: consent }),
+      setAiConsent: (consent) => set({ aiConsent: consent, aiConsentLoaded: true }),
+      clearAiConsent: () => set({ aiConsent: null, aiConsentLoaded: false }),
+      grantSessionAiConsent: () => {
+        try {
+          window.sessionStorage.setItem(SESSION_AI_CONSENT_KEY, 'accepted');
+        } catch {
+          // storage blocked — the choice still holds until this page is reloaded
+        }
+        set({ sessionAiConsent: true });
+      },
       setSimplifiedMode: (value) => set({ simplifiedMode: value }),
       toggleSimplifiedMode: () => set((state) => ({ simplifiedMode: !state.simplifiedMode })),
       setEnhancementStatus: (status) => set({ enhancementStatus: status }),
@@ -829,7 +870,7 @@ export const useReelStore = create<ReelStore>()(
       },
 
       openExplainSheet: (groupId, cardTitle) => {
-        set({ explainSheet: { open: true, groupId, cardTitle, loading: true, error: null, levels: [] } });
+        set({ explainSheet: { ...CLOSED_EXPLAIN_SHEET, open: true, groupId, cardTitle, loading: true } });
       },
       closeExplainSheet: () => set({ explainSheet: CLOSED_EXPLAIN_SHEET }),
       setExplainSheetLoading: (loading) => set((state) => ({ explainSheet: { ...state.explainSheet, loading } })),
@@ -838,6 +879,10 @@ export const useReelStore = create<ReelStore>()(
         set((state) => ({
           explainSheet: { ...state.explainSheet, levels: [...state.explainSheet.levels, level], loading: false, error: null },
         })),
+      setExplainConsentPrompt: (prompt) =>
+        set((state) => ({ explainSheet: { ...state.explainSheet, consentPrompt: prompt, loading: false, error: null, notNow: false } })),
+      setExplainNotNow: () =>
+        set((state) => ({ explainSheet: { ...state.explainSheet, consentPrompt: null, loading: false, error: null, notNow: true } })),
     }),
     {
       name: 'ahaia-reel-prefs',

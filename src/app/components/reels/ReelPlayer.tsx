@@ -62,12 +62,20 @@ const ReelPlayer: React.FC = () => {
     setExplainSheetLoading,
     setExplainSheetError,
     addExplainLevel,
+    setExplainConsentPrompt,
+    setExplainNotNow,
     setEnhancementStatus,
     mergeEnhancedTopics,
+    aiConsent,
+    aiConsentLoaded,
+    sessionAiConsent,
+    setAiConsent,
+    grantSessionAiConsent,
   } = useReelStore();
   const shouldReduceMotion = useReducedMotion();
 
   const [showHint, setShowHint] = useState(false);
+  const [turningOnAi, setTurningOnAi] = useState(false);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const didSwipeRef = useRef(false);
 
@@ -119,29 +127,54 @@ const ReelPlayer: React.FC = () => {
     };
   }, []);
 
-  // Fetch the first "explain it simpler" level as soon as the sheet opens.
+  // When the sheet opens: explain right away if this student already said yes to
+  // AI, otherwise ask first — calmly, inside the sheet, never as an error.
+  // (Logged in but settings not loaded yet: just try; the server has the real
+  // answer and a 403 turns into the same friendly prompt.)
   useEffect(() => {
     if (!explainSheet.open || explainSheet.levels.length > 0 || explainSheet.error) return;
-    fetchExplainLevel(1);
+    if (token ? aiConsent === 'accepted' || !aiConsentLoaded : sessionAiConsent) {
+      fetchExplainLevel(1);
+    } else {
+      setExplainConsentPrompt(token ? (aiConsent === 'declined' ? 'declined' : 'never_asked') : 'logged_out');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [explainSheet.open]);
 
-  async function fetchExplainLevel(level: 1 | 2) {
-    if (!documentId || !token || !explainSheet.groupId) {
-      setExplainSheetError('Log in and save this document to use AI simplification.');
-      return;
-    }
+  async function fetchExplainLevel(level: 1 | 2, options: { sessionConsent?: boolean } = {}) {
+    if (!explainSheet.groupId) return;
     setExplainSheetLoading(true);
+    const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     try {
-      const response = await fetch(
-        `${API_URL}/api/documents/${documentId}/cards/${explainSheet.groupId}/explain-simpler`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ level }),
-        }
-      );
+      // A saved document uses the per-card route (results are cached server-side).
+      // Otherwise — logged out, or the save failed — the card's text is sent along.
+      const response =
+        documentId && token
+          ? await fetch(`${API_URL}/api/documents/${documentId}/cards/${explainSheet.groupId}/explain-simpler`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({ level }),
+            })
+          : await fetch(`${API_URL}/api/ai/explain-simpler`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({
+                level,
+                title: explainSheet.cardTitle || '',
+                text: cardTextForGroup(explainSheet.groupId),
+                previous_explanation: level === 2 ? explainSheet.levels[0]?.simple_explanation : undefined,
+                session_consent: options.sessionConsent || sessionAiConsent ? 'accepted' : undefined,
+              }),
+            });
       const body = await response.json();
+      if (response.status === 403 && body?.error?.code === 'ai_consent_required') {
+        // Remember a server-side "declined" (e.g. switched off on another device). A
+        // null isn't stored: that would also wake the page's first-time notice and
+        // ask the same question twice at once — this sheet is already asking.
+        if (token && body.ai_consent === 'declined') setAiConsent('declined');
+        setExplainConsentPrompt(token ? (body.ai_consent === 'declined' ? 'declined' : 'never_asked') : 'logged_out');
+        return;
+      }
       if (!response.ok) {
         setExplainSheetError(body?.error?.message || "Couldn't get a simpler explanation right now.");
         return;
@@ -149,6 +182,65 @@ const ReelPlayer: React.FC = () => {
       addExplainLevel({ level, ...body });
     } catch {
       setExplainSheetError('Could not reach the server. Please try again.');
+    }
+  }
+
+  // Same flattening as the backend's build_card_text: every part of the logical
+  // card, lecturer's notes excluded (they're asides, not the content to explain).
+  function cardTextForGroup(groupId: string) {
+    const lines: string[] = [];
+    topics.forEach((topic) =>
+      topic.cards
+        .filter((card) => card.group_id === groupId)
+        .forEach((card) =>
+          card.content.forEach((block) => {
+            if (block.type === 'notes') return;
+            if (block.type === 'table') (block.rows || []).forEach((row) => lines.push(row.join(' | ')));
+            else if (block.type === 'list_item') lines.push(`- ${block.text || ''}`);
+            else if (block.text) lines.push(block.text);
+          })
+        )
+    );
+    return lines.join('\n');
+  }
+
+  // "Turn on AI and explain". Logged in: save the choice to the account (enhancement
+  // of the whole document then starts from the page's consent effect). Logged out:
+  // remember it for this browser session only.
+  async function handleTurnOnAi() {
+    if (!token) {
+      grantSessionAiConsent();
+      setExplainConsentPrompt(null);
+      fetchExplainLevel(1, { sessionConsent: true });
+      return;
+    }
+    setTurningOnAi(true);
+    try {
+      const response = await fetch(`${API_URL}/api/me/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ai_consent: 'accepted' }),
+      });
+      if (!response.ok) throw new Error('settings not saved');
+      setAiConsent('accepted');
+      setExplainConsentPrompt(null);
+      fetchExplainLevel(1);
+    } catch {
+      // The consent prompt stays up, so "Turn on AI and explain" can simply be tapped again.
+      setExplainSheetError("Couldn't turn on AI just now. Please check your connection and try again.");
+    } finally {
+      setTurningOnAi(false);
+    }
+  }
+
+  // "Not now": the lecturer's own notes are the next-best help if this card has
+  // them; otherwise a gentle pointer to the lecturer — never a dead end.
+  function handleNotNow() {
+    if (currentNotes) {
+      closeExplainSheet();
+      openNotesSheet();
+    } else {
+      setExplainNotNow();
     }
   }
 
@@ -672,6 +764,58 @@ const ReelPlayer: React.FC = () => {
                     </p>
                   )}
 
+                  {explainSheet.consentPrompt && !explainSheet.loading && (
+                    <div className="space-y-3">
+                      <div className="flex gap-3 rounded-xl bg-sky-500/10 border border-sky-500/20 px-4 py-3">
+                        <FaRobot className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
+                        <div className="space-y-2 text-sm text-white/85 leading-relaxed">
+                          {explainSheet.consentPrompt === 'declined' && (
+                            <p>
+                              You chose to use your original text only, so nothing from your notes has been sent to an
+                              AI.
+                            </p>
+                          )}
+                          <p>
+                            To explain this more simply, Ahaia sends this card&apos;s text to an AI service. The free
+                            service may use it to improve its models, and AI can make mistakes.
+                          </p>
+                          {explainSheet.consentPrompt === 'declined' && (
+                            <p className="text-white/60">You can turn AI on here, or anytime in My Materials.</p>
+                          )}
+                          {explainSheet.consentPrompt === 'logged_out' && (
+                            <p className="text-white/60">
+                              This choice lasts until you close this tab. Log in to remember this choice.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={turningOnAi}
+                          onClick={handleTurnOnAi}
+                          className="h-11 px-5 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                        >
+                          {turningOnAi ? 'Turning on…' : 'Turn on AI and explain'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleNotNow}
+                          className="h-11 px-5 rounded-full bg-white/10 hover:bg-white/15 text-white text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                        >
+                          Not now
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {explainSheet.notNow && (
+                    <p className="text-sm text-white/75 leading-relaxed rounded-xl bg-white/5 border border-white/10 px-4 py-3">
+                      That&apos;s okay. If this card still feels unclear, it&apos;s a great one to ask your lecturer
+                      about. You can also come back and turn on AI explanations anytime.
+                    </p>
+                  )}
+
                   {explainSheet.error && !explainSheet.loading && (
                     <div className="text-sm text-red-300 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2.5">
                       {explainSheet.error}
@@ -690,6 +834,12 @@ const ReelPlayer: React.FC = () => {
                       )}
                     </div>
                   ))}
+
+                  {!token && explainSheet.levels.length > 0 && (
+                    <p className="text-[11px] text-white/45">
+                      AI is on for this browser session only. Log in to remember this choice.
+                    </p>
+                  )}
 
                   {!explainSheet.loading && explainSheet.levels.length === 1 && (
                     <button

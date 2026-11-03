@@ -82,6 +82,8 @@ export default function HomePage() {
     isPlayerOpen,
     aiAvailable,
     aiConsent,
+    aiConsentLoaded,
+    documentId: currentDocumentId,
     loadFreshChunk,
     attachSavedDocumentId,
     loadSavedDocument,
@@ -90,6 +92,8 @@ export default function HomePage() {
     startFromTopic,
     setAiAvailable,
     setAiConsent,
+    clearAiConsent,
+    setEnhancementStatus,
   } = useReelStore();
 
   const [topics, setTopics] = useState<TopicMastery[]>([]);
@@ -120,49 +124,68 @@ export default function HomePage() {
   }, [hydrated, setAiAvailable]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token) {
+      clearAiConsent();
+      return;
+    }
     fetch(`${API_URL}/api/me/settings`, { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.json() : null))
       .then((body) => {
         if (body) setAiConsent(body.ai_consent);
       })
       .catch(() => {});
-  }, [token, setAiConsent]);
+  }, [token, setAiConsent, clearAiConsent]);
 
-  // Called every time a document is saved/resumed — decides whether to kick off
-  // AI enhancement now, ask for consent first, or do nothing (declined/unavailable).
-  const handleDocumentSaved = (documentId: number) => {
-    if (!aiAvailable || !token) return;
+  // Whenever a saved document is open — however it got opened (fresh upload,
+  // duplicate, "start fresh", or Continue/Review/Reset from My Materials) — either
+  // start AI enhancement or ask for consent first. This used to run only from the
+  // upload handler, using whatever aiAvailable/aiConsent were at click time, so
+  // documents opened from My Materials, or saved before those had loaded, were
+  // never asked about and the student only found out via an error in "Explain it
+  // simpler". Waiting for aiConsentLoaded means "not loaded yet" is never mistaken
+  // for "never asked". Consent given later from the explain sheet lands here too,
+  // which is what starts enhancement right after that "yes".
+  const consentAskedForDocRef = useRef<number | null>(null);
+  const enhanceRequestedForDocRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!currentDocumentId || !token || !aiAvailable || !aiConsentLoaded) return;
     if (aiConsent === 'accepted') {
-      fetch(`${API_URL}/api/documents/${documentId}/enhance`, {
+      if (enhanceRequestedForDocRef.current === currentDocumentId) return;
+      enhanceRequestedForDocRef.current = currentDocumentId;
+      fetch(`${API_URL}/api/documents/${currentDocumentId}/enhance`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
-    } else if (aiConsent === null) {
-      setPendingEnhanceDocumentId(documentId);
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((body) => {
+          // Lets the open player start polling for simplified cards straight away.
+          if (body?.status === 'running' || body?.status === 'already_running') {
+            setEnhancementStatus({ status: 'running', total_topics: 0, completed_topics: 0 });
+          }
+        })
+        .catch(() => {});
+    } else if (aiConsent === null && consentAskedForDocRef.current !== currentDocumentId) {
+      consentAskedForDocRef.current = currentDocumentId;
+      setPendingEnhanceDocumentId(currentDocumentId);
     }
-  };
+  }, [currentDocumentId, token, aiAvailable, aiConsent, aiConsentLoaded, setEnhancementStatus]);
 
   const handleAcceptAiConsent = async () => {
     if (!token) return;
+    setPendingEnhanceDocumentId(null);
     try {
-      await fetch(`${API_URL}/api/me/settings`, {
+      const response = await fetch(`${API_URL}/api/me/settings`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ ai_consent: 'accepted' }),
       });
+      // Only record "accepted" once the server has it — otherwise the app would
+      // think AI is on while the server still refuses (the old dead-end error).
+      // If it didn't save, the explain sheet simply asks again when it's needed.
+      if (response.ok) setAiConsent('accepted');
     } catch {
-      // if this fails, we still try the enhance call below — worst case it 403s
-      // and nothing is simplified this time, which is a safe failure direction
+      // same as above: consent stays undecided, nothing is sent to the AI
     }
-    setAiConsent('accepted');
-    if (pendingEnhanceDocumentId !== null) {
-      fetch(`${API_URL}/api/documents/${pendingEnhanceDocumentId}/enhance`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
-    }
-    setPendingEnhanceDocumentId(null);
   };
 
   const handleDeclineAiConsent = async () => {
@@ -309,7 +332,6 @@ export default function HomePage() {
         setDuplicatePrompt({ freshChunk: body, existing: saveBody.document });
       } else {
         attachSavedDocumentId(saveBody.document.id);
-        handleDocumentSaved(saveBody.document.id);
       }
     } catch {
       // Network hiccup while saving — the student can keep studying regardless.
@@ -394,7 +416,6 @@ export default function HomePage() {
   const handleContinueExisting = () => {
     if (!duplicatePrompt) return;
     loadSavedDocument(duplicatePrompt.existing);
-    handleDocumentSaved(duplicatePrompt.existing.id);
     setDuplicatePrompt(null);
   };
 
@@ -413,7 +434,6 @@ export default function HomePage() {
     }
     loadFreshChunk(freshChunk);
     attachSavedDocumentId(existing.id);
-    handleDocumentSaved(existing.id);
     setDuplicatePrompt(null);
   };
 

@@ -31,7 +31,7 @@ export default function LibraryPage() {
   const router = useRouter();
   const token = useAuthStore((state) => state.token);
   const hydrated = useAuthStore((state) => state.hydrated);
-  const { loadSavedDocument, enterReviewMode, startPlayer } = useReelStore();
+  const { loadSavedDocument, enterReviewMode, startPlayer, setAiConsent: setStoreAiConsent } = useReelStore();
 
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -74,11 +74,13 @@ export default function LibraryPage() {
   const updateAiConsent = async (value: 'accepted' | 'declined') => {
     if (!token) return;
     setAiConsent(value);
-    await fetch(`${API_URL}/api/me/settings`, {
+    const response = await fetch(`${API_URL}/api/me/settings`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ ai_consent: value }),
-    }).catch(() => {});
+    }).catch(() => null);
+    // Keep the player's copy in step, but only with a value the server actually saved.
+    if (response?.ok) setStoreAiConsent(value);
   };
 
   useEffect(() => {
