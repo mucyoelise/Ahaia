@@ -158,11 +158,6 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen bg-canvas text-white flex flex-col relative overflow-hidden font-sans selection:bg-blue-600/30 selection:text-white">
-      {/* Background Decorative Ambient Glows */}
-      <div className="absolute -top-32 -left-32 w-96 h-96 bg-blue-600/10 rounded-full blur-[120px] pointer-events-none" />
-      <div className="absolute top-1/4 -right-24 w-[500px] h-[500px] bg-indigo-600/10 rounded-full blur-[140px] pointer-events-none" />
-      <div className="absolute -bottom-24 left-1/3 w-80 h-80 bg-cyan-600/10 rounded-full blur-[120px] pointer-events-none" />
-
       {/* Subtle Space Grid Background */}
       <div 
         className="absolute inset-0 opacity-[0.03] pointer-events-none"
@@ -175,7 +170,7 @@ export default function LoginPage() {
       {/* Top Navigation Bar */}
       <header className="w-full max-w-7xl mx-auto px-6 py-6 flex items-center justify-between z-10">
         <Link href="/" className="flex items-center gap-2.5 group">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500/20 to-blue-600/30 border border-blue-500/30 flex items-center justify-center text-sky-400 shadow-inner group-hover:border-blue-400/50 transition-colors">
+          <div className="w-9 h-9 rounded-xl bg-violet-500/20 border border-blue-500/30 flex items-center justify-center text-sky-400 shadow-inner group-hover:border-blue-400/50 transition-colors">
             <HiSparkles className="w-5 h-5 text-sky-400" />
           </div>
           <span className="text-xl font-bold tracking-tight text-white">Ahaia</span>
@@ -220,7 +215,7 @@ export default function LoginPage() {
           {/* Hero Headline */}
           <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.15]">
             Learn intuitively in{' '}
-            <span className="text-transparent bg-clip-text bg-gradient-to-r from-sky-400 to-blue-400">
+            <span className="text-pink-400">
               90-second streams.
             </span>
           </h1>
@@ -233,7 +228,7 @@ export default function LoginPage() {
           {/* Interactive Reel Mock Video Card */}
           <div className="rounded-2xl bg-panel/90 border border-blue-900/40 p-4 shadow-2xl relative overflow-hidden backdrop-blur-md">
             {/* Visual simulation screen */}
-            <div className="relative h-56 sm:h-64 rounded-xl overflow-hidden bg-gradient-to-br from-panel via-surface to-panel border border-blue-500/10 flex flex-col justify-between p-4 group">
+            <div className="relative h-56 sm:h-64 rounded-xl overflow-hidden bg-surface border border-blue-500/10 flex flex-col justify-between p-4 group">
               {/* Top Tags inside visual simulation */}
               <div className="flex items-center justify-between z-10">
                 <span className="bg-slate-900/80 backdrop-blur-md border border-slate-700/60 text-slate-300 text-[11px] px-2.5 py-1 rounded-md font-mono">
@@ -247,22 +242,8 @@ export default function LoginPage() {
               {/* Animated Neural Network Simulation Graphics */}
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                 <svg className="w-full h-full opacity-60" viewBox="0 0 500 240">
-                  <defs>
-                    <linearGradient id="neuralGlow" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="rgb(var(--pink-400))" stopOpacity="0.8" />
-                      <stop offset="100%" stopColor="rgb(var(--grape-400))" stopOpacity="0.2" />
-                    </linearGradient>
-                    <radialGradient id="centerGlow" cx="50%" cy="50%" r="50%">
-                      <stop offset="0%" stopColor="rgb(var(--grape-600))" stopOpacity="0.3" />
-                      <stop offset="100%" stopColor="rgb(var(--grape-600))" stopOpacity="0" />
-                    </radialGradient>
-                  </defs>
-
-                  {/* Radial center glow */}
-                  <circle cx="250" cy="120" r="100" fill="url(#centerGlow)" />
-
                   {/* Connected Synapse Lines */}
-                  <g stroke="url(#neuralGlow)" strokeWidth="1" strokeDasharray="3 3">
+                  <g stroke="rgb(var(--grape-400))" strokeOpacity="0.5" strokeWidth="1" strokeDasharray="3 3">
                     <line x1="120" y1="80" x2="210" y2="120" />
                     <line x1="140" y1="160" x2="210" y2="120" />
                     <line x1="210" y1="120" x2="290" y2="100" />
@@ -302,7 +283,7 @@ export default function LoginPage() {
                   type="button"
                   onClick={() => setIsPlaying(!isPlaying)}
                   title={isPlaying ? "Pause stream" : "Play stream"}
-                  className="w-12 h-12 rounded-full bg-grape hover:brightness-110 text-on-accent flex items-center justify-center shadow-lg shadow-blue-500/40 transition-all hover:scale-110 active:scale-95 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  className="w-12 h-12 rounded-full bg-violet-600 hover:bg-violet-700 text-on-accent flex items-center justify-center shadow-lg shadow-blue-500/40 transition-all hover:scale-110 active:scale-95 focus:outline-none focus:ring-2 focus:ring-blue-400"
                 >
                   {isPlaying ? (
                     <FiPause className="w-5 h-5" />
@@ -323,7 +304,7 @@ export default function LoginPage() {
                 {/* Progress bar track */}
                 <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                   <div 
-                    className="h-full bg-gradient-to-r from-blue-500 to-sky-400 transition-all duration-300 rounded-full"
+                    className="h-full bg-pink-500 transition-all duration-300 rounded-full"
                     style={{ width: `${(progress / 90) * 100}%` }}
                   />
                 </div>
@@ -343,19 +324,17 @@ export default function LoginPage() {
           {/* Streak & XP Gamification Card */}
           <div className="rounded-xl bg-surface/90 border border-amber-500/20 p-3.5 flex items-center justify-between shadow-lg">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+              <div className="w-10 h-10 rounded-md bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
                 <HiFire className="w-5 h-5" />
               </div>
               <div>
                 <p className="text-sm font-semibold text-slate-100">
                   Keep your 4-day streak alive
                 </p>
-                <p className="text-xs text-amber-400/80">
-                  +25 XP daily bonus waiting upon sign-in
-                </p>
+                
               </div>
             </div>
-            <span className="border border-amber-500/30 bg-amber-500/10 text-amber-400 text-xs font-bold px-3 py-1.5 rounded-lg shrink-0">
+            <span className="border border-amber-500/30 bg-amber-500/10 text-amber-400 text-xs font-bold px-3 py-1.5 rounded-sm shrink-0">
               Day 4
             </span>
           </div>
@@ -363,13 +342,13 @@ export default function LoginPage() {
           {/* Social Proof */}
           <div className="flex items-center gap-3 pt-1">
             <div className="flex -space-x-2">
-              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 border-2 border-canvas flex items-center justify-center text-[10px] font-bold text-on-accent">
+              <div className="w-7 h-7 rounded-full bg-violet-600 border-2 border-canvas flex items-center justify-center text-[10px] font-bold text-on-accent">
                 A
               </div>
-              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-blue-500 to-cyan-500 border-2 border-canvas flex items-center justify-center text-[10px] font-bold text-on-accent">
+              <div className="w-7 h-7 rounded-full bg-pink-600 border-2 border-canvas flex items-center justify-center text-[10px] font-bold text-on-accent">
                 M
               </div>
-              <div className="w-7 h-7 rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 border-2 border-canvas flex items-center justify-center text-[9px] font-bold text-on-lime">
+              <div className="w-7 h-7 rounded-full bg-lime-500 border-2 border-canvas flex items-center justify-center text-[9px] font-bold text-on-lime">
                 QT
               </div>
             </div>
@@ -383,16 +362,6 @@ export default function LoginPage() {
         <div className="lg:col-span-5 w-full max-w-md mx-auto">
           <div className="rounded-2xl bg-panel/95 border border-slate-800 p-6 sm:p-8 backdrop-blur-xl shadow-2xl shadow-shade/80 relative">
             {/* Card Header Tag */}
-            <div className="flex items-center justify-between pb-1">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-widest text-sky-400 uppercase">
-                <FiKey className="w-3.5 h-3.5" />
-                <span>SECURE PORTAL</span>
-              </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                <span>256-bit TLS</span>
-              </div>
-            </div>
 
             {/* Heading & Subtitle */}
             <div className="mt-3 mb-6">
@@ -562,7 +531,7 @@ export default function LoginPage() {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-3 px-4 rounded-xl font-semibold text-sm text-on-accent bg-grape hover:brightness-110 active:scale-[0.99] transition-all shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed mt-2"
+                className="w-full py-3 px-4 rounded-xl font-semibold text-sm text-on-accent bg-violet-600 hover:bg-violet-700 active:scale-[0.99] transition-all shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed mt-2"
               >
                 {loading ? (
                   <>
@@ -643,7 +612,7 @@ export default function LoginPage() {
                     </button>
                     <button
                       type="submit"
-                      className="px-4 py-1.5 text-xs font-semibold bg-grape hover:brightness-110 text-on-accent rounded-lg shadow-sm"
+                      className="px-4 py-1.5 text-xs font-semibold bg-violet-600 hover:bg-violet-700 text-on-accent rounded-lg shadow-sm"
                     >
                       Send Link
                     </button>
