@@ -23,7 +23,7 @@ const Navigation: React.FC = () => {
   const isActive = (href: string) => pathname === href;
   const linkClass = (href: string) => `flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-medium transition-all ${
     isActive(href) 
-      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' 
+      ? 'bg-blue-600 text-on-accent shadow-md shadow-blue-600/30' 
       : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700 hover:text-white'
   }`;
 
@@ -33,7 +33,7 @@ const Navigation: React.FC = () => {
   };
   
   return (
-    <div className="fixed bottom-0 left-0 right-0 bg-[#070b14]/90 backdrop-blur-md border-t border-slate-800 z-30">
+    <div className="fixed bottom-0 left-0 right-0 bg-canvas/90 backdrop-blur-md border-t border-slate-800 z-30">
       <div className="max-w-3xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
         <nav aria-label="Main navigation" className="flex items-center gap-2">
           <Link href="/" className={linkClass('/')} aria-current={isActive('/') ? 'page' : undefined}>

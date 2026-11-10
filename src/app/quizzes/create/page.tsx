@@ -261,7 +261,7 @@ export default function CreateQuizPage() {
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-black pb-16">
+    <div className="flex flex-col min-h-screen bg-canvas pb-16">
       <Header />
       
       <main className="flex-1 p-4 sm:p-8">
@@ -274,7 +274,7 @@ export default function CreateQuizPage() {
             >
               <FaArrowLeft className="text-gray-400" />
             </Link>
-            <h1 className="text-2xl font-bold bg-gradient-to-r from-[#ff3040] via-[#fcaf45] to-[#833ab4] text-transparent bg-clip-text">
+            <h1 className="text-2xl font-bold bg-gradient-to-r from-violet-400 to-sky-400 text-transparent bg-clip-text">
               Create New Quiz Question
             </h1>
           </div>
@@ -312,7 +312,7 @@ export default function CreateQuizPage() {
                       onClick={() => setSelectedTopic(topic.id)}
                       className={`px-4 py-2 rounded-full text-sm ${
                         selectedTopic === topic.id 
-                          ? 'bg-[#ff3040] text-white' 
+                          ? 'bg-grape text-on-accent' 
                           : 'bg-gray-800 text-gray-300 hover:bg-gray-700'
                       }`}
                     >
@@ -327,12 +327,12 @@ export default function CreateQuizPage() {
                     value={newTopic}
                     onChange={(e) => setNewTopic(e.target.value)}
                     placeholder="Add new topic..."
-                    className="flex-1 px-4 py-2 bg-gray-800 border border-gray-700 rounded-l-lg focus:outline-none focus:ring-1 focus:ring-[#ff3040] text-white"
+                    className="flex-1 px-4 py-2 bg-gray-800 border border-gray-700 rounded-l-lg focus:outline-none focus:ring-1 focus:ring-primary text-white"
                   />
                   <button
                     type="button"
                     onClick={handleAddTopic}
-                    className="px-4 py-2 bg-[#ff3040] text-white rounded-r-lg hover:bg-[#e02030] transition-colors"
+                    className="px-4 py-2 bg-grape text-on-accent rounded-r-lg hover:brightness-110 transition-colors"
                   >
                     <FaPlus />
                   </button>
@@ -350,7 +350,7 @@ export default function CreateQuizPage() {
                   onChange={(e) => setQuestionText(e.target.value)}
                   placeholder="Enter your question here..."
                   rows={3}
-                  className="w-full px-4 py-2 bg-gray-800 border border-gray-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#ff3040] text-white"
+                  className="w-full px-4 py-2 bg-gray-800 border border-gray-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary text-white"
                   required
                 />
               </div>
@@ -369,7 +369,7 @@ export default function CreateQuizPage() {
                         onClick={() => handleOptionChange(index, 'is_correct', true)}
                         className={`mr-3 w-6 h-6 rounded-full flex items-center justify-center ${
                           option.is_correct 
-                            ? 'bg-green-500 text-white' 
+                            ? 'bg-green-500 text-on-lime' 
                             : 'bg-gray-700 text-gray-400 hover:bg-gray-600'
                         }`}
                       >
@@ -380,7 +380,7 @@ export default function CreateQuizPage() {
                         value={option.text}
                         onChange={(e) => handleOptionChange(index, 'text', e.target.value)}
                         placeholder={`Option ${index + 1}`}
-                        className="flex-1 px-3 py-2 bg-gray-700 border border-gray-600 rounded focus:outline-none focus:ring-1 focus:ring-[#ff3040] text-white"
+                        className="flex-1 px-3 py-2 bg-gray-700 border border-gray-600 rounded focus:outline-none focus:ring-1 focus:ring-primary text-white"
                         required
                       />
                       <button
@@ -397,7 +397,7 @@ export default function CreateQuizPage() {
                       onChange={(e) => handleOptionChange(index, 'explanation', e.target.value)}
                       placeholder="Explanation (optional)"
                       rows={2}
-                      className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded focus:outline-none focus:ring-1 focus:ring-[#ff3040] text-white text-sm"
+                      className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded focus:outline-none focus:ring-1 focus:ring-primary text-white text-sm"
                     />
                   </div>
                 ))}
@@ -435,7 +435,7 @@ export default function CreateQuizPage() {
                           }
                         }}
                         placeholder="https://example.com/image.jpg"
-                        className="w-full px-4 py-2 bg-gray-800 border border-gray-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#ff3040] text-white"
+                        className="w-full px-4 py-2 bg-gray-800 border border-gray-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary text-white"
                         disabled={!!imagePreview}
                       />
                       {externalImageUrl && (
@@ -495,7 +495,7 @@ export default function CreateQuizPage() {
                       <button
                         type="button"
                         onClick={handleRemoveImage}
-                        className="absolute top-2 right-2 p-2 bg-red-600 rounded-full text-white hover:bg-red-700 transition-colors"
+                        className="absolute top-2 right-2 p-2 bg-red-600 rounded-full text-on-accent hover:bg-red-700 transition-colors"
                         aria-label="Remove image"
                       >
                         <FaTrash size={14} />
@@ -516,7 +516,7 @@ export default function CreateQuizPage() {
                   value={lectureReference}
                   onChange={(e) => setLectureReference(e.target.value)}
                   placeholder="e.g., Chapter 3, Section 2.1"
-                  className="w-full px-4 py-2 bg-gray-800 border border-gray-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#ff3040] text-white"
+                  className="w-full px-4 py-2 bg-gray-800 border border-gray-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-primary text-white"
                 />
               </div>
               
@@ -525,7 +525,7 @@ export default function CreateQuizPage() {
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className={`px-6 py-3 bg-[#ff3040] text-white rounded-lg font-medium hover:bg-[#e02030] transition-colors ${
+                  className={`px-6 py-3 bg-grape text-on-accent rounded-lg font-medium hover:brightness-110 transition-colors ${
                     isSubmitting ? 'opacity-70 cursor-not-allowed' : ''
                   }`}
                 >

@@ -421,11 +421,11 @@ const ReelPlayer: React.FC = () => {
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: shouldReduceMotion ? 0 : 0.2 }}
-      className="fixed inset-0 bg-black flex flex-col items-center justify-center z-50"
+      className="fixed inset-0 bg-canvas flex flex-col items-center justify-center z-50"
     >
       {/* Reel Container with click/touch interaction */}
       <div
-        className="relative w-full h-full max-w-md mx-auto bg-gradient-to-b from-gray-900 to-black overflow-hidden"
+        className="relative w-full h-full max-w-md mx-auto bg-gradient-to-b from-gray-900 to-canvas overflow-hidden"
         onClick={handleInteraction}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
@@ -466,7 +466,7 @@ const ReelPlayer: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleReviewConfusing}
-                  className="h-11 px-5 rounded-full bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="h-11 px-5 rounded-full bg-amber-600 hover:bg-amber-500 text-on-accent text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                 >
                   Review confusing cards
                 </button>
@@ -475,7 +475,7 @@ const ReelPlayer: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleReviewConfusing}
-                  className="h-11 px-5 rounded-full bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="h-11 px-5 rounded-full bg-amber-600 hover:bg-amber-500 text-on-accent text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                 >
                   Review remaining
                 </button>
@@ -483,7 +483,7 @@ const ReelPlayer: React.FC = () => {
               <button
                 type="button"
                 onClick={reviewMode ? exitReviewMode : restart}
-                className="h-11 px-5 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                className="h-11 px-5 rounded-full bg-grape hover:brightness-110 text-on-accent text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
               >
                 {/* Only rewinds — marks are kept. Wiping progress is "Reset my progress" in My Materials. */}
                 {reviewMode ? 'Back to document' : 'Restart from card 1'}
@@ -515,7 +515,7 @@ const ReelPlayer: React.FC = () => {
                 Nothing else is ever positioned inside this zone, and card content
                 (Reel.tsx) starts exactly below it (HEADER_ZONE_HEIGHT). */}
             <div
-              className="absolute top-0 inset-x-0 z-20 flex flex-col justify-center gap-2 px-4 bg-gradient-to-b from-black/85 via-black/55 to-transparent"
+              className="absolute top-0 inset-x-0 z-20 flex flex-col justify-center gap-2 px-4 bg-gradient-to-b from-canvas/85 via-canvas/55 to-transparent"
               style={{ height: HEADER_ZONE_HEIGHT }}
             >
               {useSegmentedBar ? (
@@ -578,7 +578,7 @@ const ReelPlayer: React.FC = () => {
                     >
                       <span className="text-xs font-medium text-white/90 select-none hidden sm:inline">Autoscroll</span>
                       <span className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${autoscroll ? 'bg-blue-600' : 'bg-gray-600'}`}>
-                        <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${autoscroll ? 'translate-x-5' : 'translate-x-1'}`} />
+                        <span className={`inline-block h-5 w-5 transform rounded-full bg-on-accent shadow transition-transform ${autoscroll ? 'translate-x-5' : 'translate-x-1'}`} />
                       </span>
                     </button>
                   )}
@@ -604,7 +604,7 @@ const ReelPlayer: React.FC = () => {
                   e.stopPropagation();
                   dismissWelcomeBack();
                 }}
-                className="absolute left-1/2 -translate-x-1/2 z-10 px-3 py-1.5 rounded-full bg-black/70 border border-white/15 text-[11px] text-white/80 whitespace-nowrap cursor-pointer max-w-[90%] truncate"
+                className="absolute left-1/2 -translate-x-1/2 z-10 px-3 py-1.5 rounded-full bg-canvas/70 border border-white/15 text-[11px] text-white/80 whitespace-nowrap cursor-pointer max-w-[90%] truncate"
                 style={{ top: HEADER_ZONE_HEIGHT + 8 }}
                 title={welcomeBackMessage}
               >
@@ -618,7 +618,7 @@ const ReelPlayer: React.FC = () => {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: shouldReduceMotion ? 0 : 0.3 }}
-                className="absolute left-1/2 -translate-x-1/2 z-10 px-3 py-1.5 rounded-full bg-black/70 border border-white/15 text-[11px] text-white/80 whitespace-nowrap"
+                className="absolute left-1/2 -translate-x-1/2 z-10 px-3 py-1.5 rounded-full bg-canvas/70 border border-white/15 text-[11px] text-white/80 whitespace-nowrap"
                 style={{ top: HEADER_ZONE_HEIGHT + 8 }}
               >
                 Use ← → or arrows to move · G Got it · C Confused · S Save
@@ -633,7 +633,7 @@ const ReelPlayer: React.FC = () => {
                 e.stopPropagation();
                 prevItem();
               }}
-              className="absolute left-2 top-1/2 -translate-y-1/2 z-10 flex items-center justify-center w-11 h-11 rounded-full bg-black/40 hover:bg-black/60 text-white transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-black/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              className="absolute left-2 top-1/2 -translate-y-1/2 z-10 flex items-center justify-center w-11 h-11 rounded-full bg-canvas/40 hover:bg-canvas/60 text-white transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-black/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
             >
               <FiChevronLeft className="w-6 h-6" />
             </button>
@@ -646,7 +646,7 @@ const ReelPlayer: React.FC = () => {
                 e.stopPropagation();
                 nextItem();
               }}
-              className="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center justify-center w-11 h-11 rounded-full bg-black/40 hover:bg-black/60 text-white transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-black/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              className="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center justify-center w-11 h-11 rounded-full bg-canvas/40 hover:bg-canvas/60 text-white transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-black/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
             >
               <FiChevronRight className="w-6 h-6" />
             </button>
@@ -665,7 +665,7 @@ const ReelPlayer: React.FC = () => {
                     e.stopPropagation();
                     finish();
                   }}
-                  className="flex items-center gap-2 h-11 px-5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold shadow-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 self-center"
+                  className="flex items-center gap-2 h-11 px-5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-on-lime text-sm font-semibold shadow-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 self-center"
                 >
                   <FaCheck className="w-3.5 h-3.5" />
                   <span>Finish</span>
@@ -695,7 +695,7 @@ const ReelPlayer: React.FC = () => {
                 animate={{ y: 0 }}
                 exit={{ y: shouldReduceMotion ? 0 : '100%' }}
                 transition={{ duration: shouldReduceMotion ? 0 : 0.25, ease: 'easeOut' }}
-                className="absolute inset-x-0 bottom-0 z-30 max-h-[70%] rounded-t-2xl bg-[#111726] border-t border-white/10 shadow-2xl flex flex-col"
+                className="absolute inset-x-0 bottom-0 z-30 max-h-[70%] rounded-t-2xl bg-surface border-t border-white/10 shadow-2xl flex flex-col"
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex items-center justify-between px-5 pt-4 pb-3 border-b border-white/10 shrink-0">
@@ -737,7 +737,7 @@ const ReelPlayer: React.FC = () => {
                 animate={{ y: 0 }}
                 exit={{ y: shouldReduceMotion ? 0 : '100%' }}
                 transition={{ duration: shouldReduceMotion ? 0 : 0.25, ease: 'easeOut' }}
-                className="absolute inset-x-0 bottom-0 z-30 max-h-[75%] rounded-t-2xl bg-[#111726] border-t border-white/10 shadow-2xl flex flex-col"
+                className="absolute inset-x-0 bottom-0 z-30 max-h-[75%] rounded-t-2xl bg-surface border-t border-white/10 shadow-2xl flex flex-col"
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex items-center justify-between px-5 pt-4 pb-3 border-b border-white/10 shrink-0">
@@ -794,7 +794,7 @@ const ReelPlayer: React.FC = () => {
                           type="button"
                           disabled={turningOnAi}
                           onClick={handleTurnOnAi}
-                          className="h-11 px-5 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                          className="h-11 px-5 rounded-full bg-grape hover:brightness-110 text-on-accent text-sm font-semibold transition-colors disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                         >
                           {turningOnAi ? 'Turning on…' : 'Turn on AI and explain'}
                         </button>

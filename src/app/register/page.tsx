@@ -3,6 +3,7 @@
 import { FormEvent, useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import ThemeToggle from '../components/ui/ThemeToggle';
 import { motion, AnimatePresence } from 'framer-motion';
 import { HiSparkles, HiEnvelope, HiLockClosed } from 'react-icons/hi2';
 import { FiArrowRight, FiShield, FiKey, FiCheck } from 'react-icons/fi';
@@ -79,7 +80,7 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#070b14] text-white flex flex-col relative overflow-hidden font-sans selection:bg-blue-600/30 selection:text-white">
+    <div className="min-h-screen bg-canvas text-white flex flex-col relative overflow-hidden font-sans selection:bg-blue-600/30 selection:text-white">
       {/* Background Decorative Ambient Glows */}
       <div className="absolute -top-32 -left-32 w-96 h-96 bg-blue-600/10 rounded-full blur-[120px] pointer-events-none" />
       <div className="absolute top-1/3 -right-24 w-[450px] h-[450px] bg-indigo-600/10 rounded-full blur-[140px] pointer-events-none" />
@@ -88,7 +89,7 @@ export default function RegisterPage() {
       <div 
         className="absolute inset-0 opacity-[0.03] pointer-events-none"
         style={{
-          backgroundImage: `radial-gradient(circle at 1px 1px, #ffffff 1px, transparent 0)`,
+          backgroundImage: `radial-gradient(circle at 1px 1px, rgb(var(--ink)) 1px, transparent 0)`,
           backgroundSize: '36px 36px',
         }}
       />
@@ -106,6 +107,7 @@ export default function RegisterPage() {
         </Link>
 
         <div className="flex items-center gap-3">
+          <ThemeToggle />
           <span className="hidden sm:inline text-sm text-slate-400">Already have an account?</span>
           <Link
             href="/login"
@@ -119,7 +121,7 @@ export default function RegisterPage() {
 
       {/* Main Registration Card */}
       <main className="max-w-md mx-auto w-full px-6 py-8 flex-1 flex flex-col justify-center z-10">
-        <div className="rounded-2xl bg-[#0a0f1d]/95 border border-slate-800 p-6 sm:p-8 backdrop-blur-xl shadow-2xl shadow-black/80">
+        <div className="rounded-2xl bg-panel/95 border border-slate-800 p-6 sm:p-8 backdrop-blur-xl shadow-2xl shadow-shade/80">
           <div className="flex items-center justify-between pb-1">
             <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-widest text-sky-400 uppercase">
               <FiKey className="w-3.5 h-3.5" />
@@ -181,7 +183,7 @@ export default function RegisterPage() {
                   placeholder="name@example.com"
                   required
                   autoComplete="email"
-                  className="w-full bg-[#0e1628] border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
+                  className="w-full bg-surface border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
                 />
               </div>
             </div>
@@ -200,7 +202,7 @@ export default function RegisterPage() {
                   placeholder="Minimum 6 characters"
                   required
                   autoComplete="new-password"
-                  className="w-full bg-[#0e1628] border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
+                  className="w-full bg-surface border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
                 />
               </div>
             </div>
@@ -219,7 +221,7 @@ export default function RegisterPage() {
                   placeholder="Repeat your password"
                   required
                   autoComplete="new-password"
-                  className="w-full bg-[#0e1628] border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
+                  className="w-full bg-surface border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
                 />
               </div>
             </div>
@@ -227,7 +229,7 @@ export default function RegisterPage() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3 px-4 rounded-xl font-semibold text-sm text-white bg-blue-600 hover:bg-blue-500 active:scale-[0.99] transition-all shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed mt-2"
+              className="w-full py-3 px-4 rounded-xl font-semibold text-sm text-on-accent bg-grape hover:brightness-110 active:scale-[0.99] transition-all shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed mt-2"
             >
               {loading ? (
                 <>

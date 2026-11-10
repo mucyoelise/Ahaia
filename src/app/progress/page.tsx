@@ -67,11 +67,11 @@ export default function ProgressPage() {
   const hasAttempts = topics.some((topic) => topic.attempt_count > 0);
 
   return (
-    <div className="flex flex-col min-h-screen bg-black pb-16">
+    <div className="flex flex-col min-h-screen bg-canvas pb-16">
       <Header />
       <main className="flex-1 p-4 sm:p-8">
         <div className="w-full max-w-3xl mx-auto">
-          <h1 className="text-3xl sm:text-4xl font-bold mb-2 bg-gradient-to-r from-[#ff3040] via-[#fcaf45] to-[#833ab4] text-transparent bg-clip-text">
+          <h1 className="text-3xl sm:text-4xl font-bold mb-2 bg-gradient-to-r from-violet-400 to-sky-400 text-transparent bg-clip-text">
             Your Progress
           </h1>
           <p className="text-gray-400 mb-8">See what you know and what to practice next.</p>
@@ -81,7 +81,7 @@ export default function ProgressPage() {
           ) : !hasAttempts ? (
             <div className="bg-gray-900 rounded-xl border border-gray-800 p-8 text-center">
               <p className="text-gray-300 mb-5">You have not attempted any questions yet.</p>
-              <Link href="/quizzes" className="inline-block px-5 py-3 bg-[#ff3040] text-white rounded-lg hover:bg-[#e02030]">
+              <Link href="/quizzes" className="inline-block px-5 py-3 bg-grape text-on-accent rounded-lg hover:brightness-110">
                 Start a quiz
               </Link>
             </div>

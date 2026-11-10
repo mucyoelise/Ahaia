@@ -192,7 +192,7 @@ export default function QuizzesPage() {
   const quizInProgress = questions.length > 0 && !stats && !isLoading;
   
   return (
-    <div className="flex flex-col min-h-screen bg-black pb-16">
+    <div className="flex flex-col min-h-screen bg-canvas pb-16">
       <Header />
       
       <main className="flex-1 flex flex-col items-center justify-center p-4 sm:p-8">
@@ -200,7 +200,7 @@ export default function QuizzesPage() {
           {!quizInProgress && (
             <div className="flex flex-col sm:flex-row items-center justify-between mb-8">
               <div className="text-center sm:text-left mb-4 sm:mb-0">
-                <h1 className="text-3xl sm:text-4xl font-bold mb-2 bg-gradient-to-r from-[#ff3040] via-[#fcaf45] to-[#833ab4] text-transparent bg-clip-text">
+                <h1 className="text-3xl sm:text-4xl font-bold mb-2 bg-gradient-to-r from-violet-400 to-sky-400 text-transparent bg-clip-text">
                   Interactive Quizzes
                 </h1>
                 <p className="text-gray-400 max-w-lg">
@@ -210,7 +210,7 @@ export default function QuizzesPage() {
               
               <Link 
                 href="/quizzes/create"
-                className="flex items-center px-4 py-2 bg-[#ff3040] text-white rounded-lg hover:bg-[#e02030] transition-colors"
+                className="flex items-center px-4 py-2 bg-grape text-on-accent rounded-lg hover:brightness-110 transition-colors"
               >
                 <FaPlus className="mr-2" />
                 Create Quiz
@@ -228,7 +228,7 @@ export default function QuizzesPage() {
                     onClick={() => setSelectedTopic(null)}
                     className={`px-4 py-2 rounded-full text-sm ${
                       selectedTopic === null 
-                        ? 'bg-[#ff3040] text-white' 
+                        ? 'bg-grape text-on-accent' 
                         : 'bg-gray-800 text-gray-300 hover:bg-gray-700'
                     }`}
                   >
@@ -241,7 +241,7 @@ export default function QuizzesPage() {
                       onClick={() => setSelectedTopic(topic.id)}
                       className={`px-4 py-2 rounded-full text-sm ${
                         selectedTopic === topic.id 
-                          ? 'bg-[#ff3040] text-white' 
+                          ? 'bg-grape text-on-accent' 
                           : 'bg-gray-800 text-gray-300 hover:bg-gray-700'
                       }`}
                     >
@@ -254,7 +254,7 @@ export default function QuizzesPage() {
             
             {isLoading ? (
               <div className="flex justify-center items-center py-20">
-                <FaSpinner className="text-[#ff3040] text-3xl animate-spin" />
+                <FaSpinner className="text-primary text-3xl animate-spin" />
               </div>
             ) : stats ? (
               // Quiz Results
@@ -285,7 +285,7 @@ export default function QuizzesPage() {
                 
                 <button
                   onClick={resetQuiz}
-                  className="px-6 py-3 bg-[#ff3040] text-white rounded-lg font-medium hover:bg-[#e02030] transition-colors"
+                  className="px-6 py-3 bg-grape text-on-accent rounded-lg font-medium hover:brightness-110 transition-colors"
                 >
                   Start New Quiz
                 </button>
@@ -313,7 +313,7 @@ export default function QuizzesPage() {
                   <span className="text-sm text-gray-400">
                     Question {currentQuestionIndex + 1} of {questions.length}
                   </span>
-                  <span className="text-sm font-medium text-[#ff3040]">
+                  <span className="text-sm font-medium text-primary">
                     {currentQuestion.topic_name || 'General'}
                   </span>
                 </div>
@@ -392,7 +392,7 @@ export default function QuizzesPage() {
                       <div className="flex justify-end">
                         <button
                           onClick={nextQuestion}
-                          className="flex items-center px-4 py-2 bg-[#ff3040] text-white rounded-lg hover:bg-[#e02030] transition-colors"
+                          className="flex items-center px-4 py-2 bg-grape text-on-accent rounded-lg hover:brightness-110 transition-colors"
                         >
                           {currentQuestionIndex < questions.length - 1 ? (
                             <>Next Question <FaArrowRight className="ml-2" /></>
@@ -413,7 +413,7 @@ export default function QuizzesPage() {
                 </p>
                 <button
                   onClick={() => fetchQuizQuestions()}
-                  className="px-6 py-3 bg-[#ff3040] text-white rounded-lg font-medium hover:bg-[#e02030] transition-colors"
+                  className="px-6 py-3 bg-grape text-on-accent rounded-lg font-medium hover:brightness-110 transition-colors"
                 >
                   Start Random Quiz
                 </button>

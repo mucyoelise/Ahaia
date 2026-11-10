@@ -17,15 +17,22 @@ export const metadata: Metadata = {
   description: "Transform content into engaging TikTok/Instagram style learning reels",
 };
 
+// Runs before first paint so a saved light theme doesn't flash dark on load.
+const APPLY_SAVED_THEME = `try{if(localStorage.getItem('ahaia-theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    // The script below may change data-theme before React hydrates, hence suppressHydrationWarning.
+    <html lang="en" data-theme="dark" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: APPLY_SAVED_THEME }} />
+      </head>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased bg-black text-white min-h-screen`}
+        className={`${geistSans.variable} ${geistMono.variable} antialiased bg-canvas text-white min-h-screen`}
       >
         {children}
       </body>

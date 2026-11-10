@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef, useMemo, ChangeEvent } from 'react';
 import Link from 'next/link';
+import ThemeToggle from './components/ui/ThemeToggle';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
@@ -443,7 +444,7 @@ export default function HomePage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#070b14] text-white flex flex-col relative overflow-x-hidden font-sans selection:bg-blue-600/30 selection:text-white">
+    <div className="min-h-screen bg-canvas text-white flex flex-col relative overflow-x-hidden font-sans selection:bg-blue-600/30 selection:text-white">
       {/* Background Decorative Ambient Glows */}
       <div className="absolute -top-40 -left-40 w-[500px] h-[500px] bg-blue-600/10 rounded-full blur-[140px] pointer-events-none" />
       <div className="absolute top-1/3 -right-32 w-[600px] h-[600px] bg-indigo-600/10 rounded-full blur-[160px] pointer-events-none" />
@@ -453,13 +454,13 @@ export default function HomePage() {
       <div 
         className="absolute inset-0 opacity-[0.025] pointer-events-none"
         style={{
-          backgroundImage: `radial-gradient(circle at 1px 1px, #ffffff 1px, transparent 0)`,
+          backgroundImage: `radial-gradient(circle at 1px 1px, rgb(var(--ink)) 1px, transparent 0)`,
           backgroundSize: '40px 40px',
         }}
       />
 
       {/* Top Navbar */}
-      <header className="sticky top-0 z-40 w-full backdrop-blur-xl bg-[#070b14]/80 border-b border-slate-800/80">
+      <header className="sticky top-0 z-40 w-full backdrop-blur-xl bg-canvas/80 border-b border-slate-800/80">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
           {/* Logo & Brand */}
           <Link href="/" className="flex items-center gap-2.5 group">
@@ -473,8 +474,8 @@ export default function HomePage() {
           </Link>
 
           {/* Navigation Links */}
-          <nav className="hidden md:flex items-center gap-1 bg-[#0b101e]/80 border border-slate-800 px-3 py-1.5 rounded-full text-xs font-medium">
-            <Link href="/" className="px-3 py-1.5 rounded-full bg-blue-600 text-white font-semibold shadow-sm">
+          <nav className="hidden md:flex items-center gap-1 bg-panel/80 border border-slate-800 px-3 py-1.5 rounded-full text-xs font-medium">
+            <Link href="/" className="px-3 py-1.5 rounded-full bg-blue-600 text-on-accent font-semibold shadow-sm">
               Overview
             </Link>
             <Link href="/quizzes" className="px-3 py-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
@@ -493,17 +494,18 @@ export default function HomePage() {
 
           {/* User Profile / Auth State */}
           <div className="flex items-center gap-3">
+            <ThemeToggle />
             {user ? (
               <div className="flex items-center gap-3">
                 {/* Streak Badge */}
-                <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-semibold">
-                  <HiFire className="w-4 h-4 text-amber-400" />
+                <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold">
+                  <HiFire className="w-4 h-4 text-emerald-400" />
                   <span>Day 4 Streak</span>
                 </div>
 
                 {/* User avatar & dropdown */}
-                <div className="flex items-center gap-2 bg-[#0e1628] border border-slate-700/80 rounded-full pl-2 pr-3 py-1">
-                  <span className="w-6 h-6 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-xs font-bold text-white">
+                <div className="flex items-center gap-2 bg-surface border border-slate-700/80 rounded-full pl-2 pr-3 py-1">
+                  <span className="w-6 h-6 rounded-full bg-gradient-to-tr from-blue-600 to-sky-600 flex items-center justify-center text-xs font-bold text-on-accent">
                     {user.email.charAt(0).toUpperCase()}
                   </span>
                   <span className="text-xs text-slate-300 max-w-[120px] truncate" title={user.email}>
@@ -528,7 +530,7 @@ export default function HomePage() {
                 </Link>
                 <Link
                   href="/register"
-                  className="px-4 py-1.5 rounded-full text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-all shadow-md shadow-blue-600/20"
+                  className="px-4 py-1.5 rounded-full text-xs font-semibold bg-grape hover:brightness-110 text-on-accent transition-all shadow-md shadow-blue-600/20"
                 >
                   Get Started
                 </Link>
@@ -542,7 +544,7 @@ export default function HomePage() {
       <main className="max-w-7xl mx-auto w-full px-6 py-8 space-y-10 flex-1 z-10">
         
         {/* Welcome & Learner Status Banner */}
-        <div className="relative rounded-3xl bg-gradient-to-r from-[#0c1428] via-[#0f1b38] to-[#0a1020] border border-blue-500/20 p-6 sm:p-8 overflow-hidden shadow-2xl">
+        <div className="relative rounded-3xl bg-gradient-to-r from-panel via-raised to-panel border border-blue-500/20 p-6 sm:p-8 overflow-hidden shadow-2xl">
           <div className="relative z-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/50 border border-emerald-500/30 text-emerald-300 text-xs font-semibold tracking-wide">
@@ -551,7 +553,7 @@ export default function HomePage() {
               </div>
               <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
                 Welcome back,{' '}
-                <span className="text-transparent bg-clip-text bg-gradient-to-r from-sky-400 to-blue-400">
+                <span className="text-sky-400">
                   {user ? user.email.split('@')[0] : 'Learner'}
                 </span>
               </h1>
@@ -564,9 +566,9 @@ export default function HomePage() {
             <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
               <Link
                 href="/quizzes"
-                className="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition-all hover:scale-105 active:scale-95"
+                className="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-on-accent font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition-all hover:scale-105 active:scale-95"
               >
-                <FiPlay className="w-4 h-4 fill-white" />
+                <FiPlay className="w-4 h-4 fill-on-accent" />
                 <span>Start Daily Quiz</span>
               </Link>
               <a
@@ -584,7 +586,7 @@ export default function HomePage() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           
           {/* Metric 1: Understanding Level in Percentage */}
-          <div className="rounded-2xl bg-[#0b101f]/90 border border-slate-800 p-6 flex flex-col justify-between shadow-xl relative overflow-hidden group hover:border-blue-500/40 transition-colors">
+          <div className="rounded-2xl bg-panel/90 border border-slate-800 p-6 flex flex-col justify-between shadow-xl relative overflow-hidden group hover:border-blue-500/40 transition-colors">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
                 Understanding Level
@@ -617,7 +619,7 @@ export default function HomePage() {
           </div>
 
           {/* Metric 2: Study Frequency & Streak Activity */}
-          <div className="rounded-2xl bg-[#0b101f]/90 border border-slate-800 p-6 flex flex-col justify-between shadow-xl relative overflow-hidden group hover:border-amber-500/40 transition-colors">
+          <div className="rounded-2xl bg-panel/90 border border-slate-800 p-6 flex flex-col justify-between shadow-xl relative overflow-hidden group hover:border-amber-500/40 transition-colors">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
                 Study Frequency
@@ -666,7 +668,7 @@ export default function HomePage() {
           </div>
 
           {/* Metric 3: Quiz Accuracy & Time Invested */}
-          <div className="rounded-2xl bg-[#0b101f]/90 border border-slate-800 p-6 flex flex-col justify-between shadow-xl relative overflow-hidden group hover:border-emerald-500/40 transition-colors">
+          <div className="rounded-2xl bg-panel/90 border border-slate-800 p-6 flex flex-col justify-between shadow-xl relative overflow-hidden group hover:border-emerald-500/40 transition-colors">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
                 Accuracy &amp; Time
@@ -732,7 +734,7 @@ export default function HomePage() {
               return (
                 <div 
                   key={topic.topic_id || i}
-                  className="rounded-2xl bg-[#0c1222]/90 border border-slate-800 p-5 flex flex-col justify-between hover:border-slate-700 transition-all hover:shadow-xl group"
+                  className="rounded-2xl bg-panel/90 border border-slate-800 p-5 flex flex-col justify-between hover:border-slate-700 transition-all hover:shadow-xl group"
                 >
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
@@ -816,7 +818,7 @@ export default function HomePage() {
           </div>
 
           {/* Chunker Studio Container */}
-          <div className="rounded-3xl bg-[#0b1021]/95 border border-slate-800 p-6 sm:p-8 backdrop-blur-xl shadow-2xl relative">
+          <div className="rounded-3xl bg-panel/95 border border-slate-800 p-6 sm:p-8 backdrop-blur-xl shadow-2xl relative">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               
               {/* Input Area (Upload or Direct Paste) - 7 cols */}
@@ -829,7 +831,7 @@ export default function HomePage() {
                     onClick={() => setActiveTab('upload')}
                     className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                       activeTab === 'upload' 
-                        ? 'bg-blue-600 text-white' 
+                        ? 'bg-blue-600 text-on-accent' 
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
@@ -841,7 +843,7 @@ export default function HomePage() {
                     onClick={() => setActiveTab('text')}
                     className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                       activeTab === 'text' 
-                        ? 'bg-blue-600 text-white' 
+                        ? 'bg-blue-600 text-on-accent' 
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
@@ -853,10 +855,10 @@ export default function HomePage() {
                 {activeTab === 'upload' ? (
                   <div
                     onClick={() => !isChunking && fileInputRef.current?.click()}
-                    className={`border-2 border-dashed rounded-2xl p-8 flex flex-col items-center justify-center text-center bg-[#0e1628]/60 transition-all group ${
+                    className={`border-2 border-dashed rounded-2xl p-8 flex flex-col items-center justify-center text-center bg-surface/60 transition-all group ${
                       isChunking
                         ? 'border-slate-700 cursor-wait opacity-80'
-                        : 'border-slate-700 hover:border-blue-500/60 hover:bg-[#0e1628] cursor-pointer'
+                        : 'border-slate-700 hover:border-blue-500/60 hover:bg-surface cursor-pointer'
                     }`}
                   >
                     <input
@@ -931,7 +933,7 @@ export default function HomePage() {
                     onChange={(e) => setInputContent(e.target.value)}
                     placeholder="Paste lecture notes, research abstracts, or textbook excerpts to chunk into micro-reels..."
                     rows={6}
-                    className="w-full bg-[#0e1628] border border-slate-700/80 rounded-2xl p-4 text-sm text-slate-200 placeholder-slate-500 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 transition-colors resize-none font-mono"
+                    className="w-full bg-surface border border-slate-700/80 rounded-2xl p-4 text-sm text-slate-200 placeholder-slate-500 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 transition-colors resize-none font-mono"
                   />
                 </div>
 
@@ -954,7 +956,7 @@ export default function HomePage() {
                       type="button"
                       disabled={!inputContent.trim() || isChunking}
                       onClick={handleGenerateFromText}
-                      className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                      className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-on-accent bg-grape hover:brightness-110 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       {isChunking ? (
                         <FiRefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -972,7 +974,7 @@ export default function HomePage() {
               </div>
 
               {/* Outline Preview - 5 cols */}
-              <div className="lg:col-span-5 rounded-2xl bg-[#0e162a]/80 border border-blue-900/30 p-5 flex flex-col justify-between space-y-4">
+              <div className="lg:col-span-5 rounded-2xl bg-surface/80 border border-blue-900/30 p-5 flex flex-col justify-between space-y-4">
                 <div>
                   <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                     <div className="flex items-center gap-2">
@@ -999,7 +1001,7 @@ export default function HomePage() {
                         const logicalCards = topic.cards.filter((card) => card.part_number === 1);
                         const understoodHere = logicalCards.filter((card) => card.status === 'got_it').length;
                         return (
-                          <div key={topic.id} className="rounded-xl bg-[#090d18] border border-slate-800/80 p-3 space-y-2">
+                          <div key={topic.id} className="rounded-xl bg-canvas border border-slate-800/80 p-3 space-y-2">
                             <div className="flex items-center justify-between gap-2">
                               <span className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${color.text} ${color.bg} ${color.border}`}>
                                 Topic {topicIdx + 1}: {topic.title}
@@ -1042,9 +1044,9 @@ export default function HomePage() {
                     type="button"
                     disabled={totalCardCount === 0}
                     onClick={() => startPlayer(0)}
-                    className="w-full py-3.5 px-4 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-blue-600 via-sky-500 to-indigo-600 hover:opacity-95 active:scale-[0.99] transition-all shadow-xl shadow-blue-600/30 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="w-full py-3.5 px-4 rounded-xl font-semibold text-sm text-on-accent bg-violet-600 hover:bg-violet-500 active:scale-[0.99] transition-all shadow-xl shadow-blue-600/30 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    <FiPlay className="w-4 h-4 fill-white" />
+                    <FiPlay className="w-4 h-4 fill-on-accent" />
                     <span>Start Studying from the Beginning</span>
                   </button>
                   <p className="text-[11px] text-slate-500 text-center mt-2">
@@ -1073,7 +1075,7 @@ export default function HomePage() {
             </Link>
           </div>
 
-          <div className="rounded-2xl bg-[#0b1021]/80 border border-slate-800 overflow-hidden shadow-xl">
+          <div className="rounded-2xl bg-panel/80 border border-slate-800 overflow-hidden shadow-xl">
             {attempts.length === 0 ? (
               <div className="p-8 text-center text-slate-400 text-xs">
                 No recent attempts logged yet. Start a quiz to track your question-by-question mastery!
@@ -1111,7 +1113,7 @@ export default function HomePage() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-slate-800/80 py-8 px-6 mt-12 bg-[#050810]">
+      <footer className="border-t border-slate-800/80 py-8 px-6 mt-12 bg-canvas">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <div className="flex items-center gap-2">
             <HiSparkles className="w-4 h-4 text-sky-400" />
@@ -1141,7 +1143,7 @@ export default function HomePage() {
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="w-full max-w-sm rounded-2xl bg-[#0e1628] border border-slate-700 p-6 space-y-4 shadow-2xl"
+              className="w-full max-w-sm rounded-2xl bg-surface border border-slate-700 p-6 space-y-4 shadow-2xl"
             >
               <h3 className="text-lg font-bold text-white">You already have this material</h3>
               <p className="text-sm text-slate-400">
@@ -1151,7 +1153,7 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={handleContinueExisting}
-                  className="h-11 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors"
+                  className="h-11 rounded-full bg-grape hover:brightness-110 text-on-accent text-sm font-semibold transition-colors"
                 >
                   Continue where I left off
                 </button>
@@ -1188,7 +1190,7 @@ export default function HomePage() {
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="w-full max-w-sm rounded-2xl bg-[#0e1628] border border-slate-700 p-6 space-y-4 shadow-2xl"
+              className="w-full max-w-sm rounded-2xl bg-surface border border-slate-700 p-6 space-y-4 shadow-2xl"
             >
               <h3 className="text-lg font-bold text-white">Simplify your notes with AI?</h3>
               <p className="text-sm text-slate-400">
@@ -1200,7 +1202,7 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={handleAcceptAiConsent}
-                  className="h-11 rounded-full bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors"
+                  className="h-11 rounded-full bg-grape hover:brightness-110 text-on-accent text-sm font-semibold transition-colors"
                 >
                   Use AI simplification
                 </button>
