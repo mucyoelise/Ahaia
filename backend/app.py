@@ -17,6 +17,8 @@ load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 from extraction import extract_document, ExtractionError, MAX_UPLOAD_BYTES
 from chunking import chunk_extracted, chunk_pasted_text
 import documents_store as docstore
+import learner_topics
+from llm.jobs import regenerate_quick_check
 from llm import get_provider, start_enhancement_job, get_job_status, request_explain_simpler, explain_simpler_for_text
 
 MASTERY_DECAY = 0.8
@@ -129,6 +131,7 @@ def init_db():
 
     # Additive only — never touches the tables/data above (see documents_store.py).
     docstore.init_documents_tables(conn)
+    learner_topics.init_learner_topic_tables(conn, docstore._ensure_column)
 
     conn.close()
 
@@ -164,16 +167,25 @@ def require_user(function):
 def compute_mastery(user_id):
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    # Two kinds of evidence, merged into one newest-first history per topic:
+    #  - answers to quiz-bank questions on /quizzes (`attempts`)
+    #  - quick-check answers inside uploaded materials, for documents the learner
+    #    filed under a topic (`quick_check_attempts` -> documents.topic_id)
     rows = conn.execute(
         """
-        SELECT a.id, a.is_correct, a.created_at, q.topic_id, t.name as topic_name
+        SELECT 'quiz' AS source, a.id AS row_id, a.is_correct AS is_correct,
+               a.created_at AS created_at, q.topic_id AS topic_id
         FROM attempts a
         JOIN questions q ON a.question_id = q.id
-        LEFT JOIN topics t ON q.topic_id = t.id
         WHERE a.user_id = ?
-        ORDER BY a.created_at DESC, a.id DESC
+        UNION ALL
+        SELECT 'quick_check' AS source, qa.id, qa.is_correct, qa.created_at, d.topic_id
+        FROM quick_check_attempts qa
+        JOIN documents d ON d.id = qa.document_id AND d.user_id = qa.user_id
+        WHERE qa.user_id = ? AND d.topic_id IS NOT NULL
+        ORDER BY created_at DESC, row_id DESC
         """,
-        (user_id,),
+        (user_id, user_id),
     ).fetchall()
     topics = {
         row["id"]: {
@@ -196,6 +208,7 @@ def compute_mastery(user_id):
     for topic in topics.values():
         attempts = topic["attempts"]
         attempt_count = len(attempts)
+        quick_check_count = sum(1 for row in attempts if row["source"] == "quick_check")
         correct_count = sum(row["is_correct"] for row in attempts)
         mastery = None
         last_attempt_at = None
@@ -222,6 +235,8 @@ def compute_mastery(user_id):
             "mastery": mastery,
             "status": status,
             "attempt_count": attempt_count,
+            "quiz_attempt_count": attempt_count - quick_check_count,
+            "quick_check_count": quick_check_count,
             "correct_count": correct_count,
             "last_attempt_at": last_attempt_at,
         })
@@ -286,6 +301,124 @@ def knowledge_map(user):
     return jsonify({"topics": compute_mastery(user["id"])})
 
 
+# Topics this learner is currently pursuing (see learner_topics.py)
+def _topic_error(code: str, message: str, status: int):
+    return jsonify({"error": {"code": code, "message": message}}), status
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_topic_changes(payload: dict):
+    """Returns (changes, error_message). Only fields the learner may set are accepted."""
+    changes = {}
+    if "state" in payload:
+        if payload["state"] not in learner_topics.STATES:
+            return None, "state must be active, paused or completed."
+        changes["state"] = payload["state"]
+    if "pinned" in payload:
+        if not isinstance(payload["pinned"], bool):
+            return None, "pinned must be true or false."
+        changes["pinned"] = int(payload["pinned"])
+    if "goal_mastery" in payload:
+        goal = payload["goal_mastery"]
+        if goal is not None and (isinstance(goal, bool) or not isinstance(goal, (int, float)) or not 0 < goal <= 1):
+            return None, "goal_mastery must be between 0 and 1, or null."
+        changes["goal_mastery"] = goal
+    if "target_date" in payload:
+        target = payload["target_date"]
+        if target is not None:
+            try:
+                time.strptime(str(target), "%Y-%m-%d")
+            except ValueError:
+                return None, "target_date must be YYYY-MM-DD, or null."
+        changes["target_date"] = target
+    return changes, None
+
+
+@app.route("/me/topics", methods=["GET"])
+@require_user
+def list_my_topics(user):
+    state = request.args.get("state")
+    if state and state not in learner_topics.STATES:
+        return _topic_error("invalid_state", "state must be active, paused or completed.", 400)
+    mastery_by_topic = {row["topic_id"]: row for row in compute_mastery(user["id"])}
+    conn = sqlite3.connect(DB_PATH)
+    topics = learner_topics.list_pursued_topics(conn, user["id"], mastery_by_topic, state)
+    conn.close()
+    return jsonify({"topics": topics})
+
+
+@app.route("/me/topics", methods=["POST"])
+@require_user
+def pursue_my_topic(user):
+    """Start pursuing an existing topic ({"topic_id"}) or a new one ({"name"},
+    reusing an existing topic with the same name if there is one)."""
+    payload = request.json or {}
+    conn = sqlite3.connect(DB_PATH)
+    if payload.get("name") is not None:
+        name = learner_topics.normalize_topic_name(payload["name"])
+        if not name or len(name) > learner_topics.MAX_TOPIC_NAME_LENGTH:
+            conn.close()
+            return _topic_error(
+                "invalid_name", f"Topic name must be 1-{learner_topics.MAX_TOPIC_NAME_LENGTH} characters.", 400
+            )
+        topic, _ = learner_topics.find_or_create_topic(conn, name)
+    else:
+        topic_id = payload.get("topic_id")
+        row = (
+            conn.execute("SELECT id, name FROM topics WHERE id = ?", (topic_id,)).fetchone()
+            if _is_int(topic_id)
+            else None
+        )
+        if not row:
+            conn.close()
+            return _topic_error("invalid_topic", "That topic doesn't exist.", 400)
+        topic = {"id": row[0], "name": row[1]}
+
+    added = learner_topics.pursue_topic(conn, user["id"], topic["id"])
+    conn.close()
+    return jsonify({"topic": topic, "added": added}), 201 if added else 200
+
+
+@app.route("/me/topics/order", methods=["PUT"])
+@require_user
+def reorder_my_topics(user):
+    topic_ids = (request.json or {}).get("topic_ids")
+    if not isinstance(topic_ids, list) or not all(_is_int(t) for t in topic_ids):
+        return _topic_error("invalid_order", "topic_ids must be a list of topic ids.", 400)
+    conn = sqlite3.connect(DB_PATH)
+    learner_topics.reorder_pursued_topics(conn, user["id"], topic_ids)
+    conn.close()
+    return jsonify({"ok": True})
+
+
+@app.route("/me/topics/<int:topic_id>", methods=["PATCH"])
+@require_user
+def update_my_topic(user, topic_id):
+    changes, error = _validate_topic_changes(request.json or {})
+    if error:
+        return _topic_error("invalid_field", error, 400)
+    conn = sqlite3.connect(DB_PATH)
+    ok = learner_topics.update_pursued_topic(conn, user["id"], topic_id, changes)
+    conn.close()
+    if not ok:
+        return _topic_error("not_found", "You're not pursuing that topic.", 404)
+    return jsonify({"ok": True})
+
+
+@app.route("/me/topics/<int:topic_id>", methods=["DELETE"])
+@require_user
+def stop_my_topic(user, topic_id):
+    conn = sqlite3.connect(DB_PATH)
+    ok = learner_topics.stop_pursuing(conn, user["id"], topic_id)
+    conn.close()
+    if not ok:
+        return _topic_error("not_found", "You're not pursuing that topic.", 404)
+    return jsonify({"ok": True})
+
+
 # Routes for topics
 @app.route("/topics", methods=["GET"])
 def get_topics():
@@ -301,18 +434,15 @@ def get_topics():
 @app.route("/topics", methods=["POST"])
 @require_user
 def add_topic(user):
-    topic_data = request.json
+    name = learner_topics.normalize_topic_name((request.json or {}).get("name"))
+    if not name or len(name) > learner_topics.MAX_TOPIC_NAME_LENGTH:
+        return jsonify({"error": f"Topic name must be 1-{learner_topics.MAX_TOPIC_NAME_LENGTH} characters"}), 400
     conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    try:
-        c.execute("INSERT INTO topics (name) VALUES (?)", (topic_data["name"],))
-        conn.commit()
-        topic_id = c.lastrowid
-        conn.close()
-        return jsonify({"id": topic_id, "name": topic_data["name"]}), 201
-    except sqlite3.IntegrityError:
-        conn.close()
-        return jsonify({"error": "Topic already exists"}), 400
+    topic, created = learner_topics.find_or_create_topic(conn, name)
+    conn.close()
+    if not created:
+        return jsonify({"error": "Topic already exists", "topic": topic}), 400
+    return jsonify(topic), 201
 
 
 # Routes for questions
@@ -658,6 +788,20 @@ def _document_error_response(code: str, message: str, status: int):
     return jsonify({"error": {"code": code, "message": message}}), status
 
 
+def _resolve_document_topic(conn, user_id, payload):
+    """Validates an optional `topic_id` on a document payload. Filing an upload
+    under a topic is an explicit choice, so that topic is also added to the
+    learner's pursued list (left unchanged if it's already there).
+    Returns (topic_id_or_None, error_response_or_None)."""
+    if payload.get("topic_id") is None:
+        return None, None
+    topic_id = payload["topic_id"]
+    if not isinstance(topic_id, int) or isinstance(topic_id, bool) or not learner_topics.topic_exists(conn, topic_id):
+        return None, _document_error_response("invalid_topic", "That topic doesn't exist.", 400)
+    learner_topics.pursue_topic(conn, user_id, topic_id)
+    return topic_id, None
+
+
 @app.route("/api/documents", methods=["GET"])
 @require_user
 def list_my_documents(user):
@@ -679,8 +823,17 @@ def save_document(user):
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
 
+    topic_id, topic_error = _resolve_document_topic(conn, user["id"], payload)
+    if topic_error:
+        conn.close()
+        return topic_error
+
     existing_id = docstore.find_document_by_hash(conn, user["id"], content_hash)
     if existing_id:
+        # The learner explicitly filed this upload under a topic: honour that on the
+        # copy they already have, rather than silently dropping their choice.
+        if "topic_id" in payload:
+            learner_topics.set_document_topic(conn, user["id"], existing_id, topic_id)
         detail = docstore.get_document_detail(conn, user["id"], existing_id)
         conn.close()
         return jsonify({"duplicate": True, "document": detail}), 200
@@ -691,7 +844,9 @@ def save_document(user):
     topics = payload.get("topics") or []
     warnings = payload.get("warnings") or []
 
-    document_id = docstore.create_document(conn, user["id"], title, source_type, layout, content_hash, topics, warnings)
+    document_id = docstore.create_document(
+        conn, user["id"], title, source_type, layout, content_hash, topics, warnings, topic_id=topic_id
+    )
     detail = docstore.get_document_detail(conn, user["id"], document_id)
     conn.close()
     return jsonify({"duplicate": False, "document": detail}), 201
@@ -712,16 +867,31 @@ def get_my_document(user, document_id):
 @app.route("/api/documents/<int:document_id>", methods=["PATCH"])
 @require_user
 def rename_my_document(user, document_id):
+    """Rename a document and/or file it under a topic (`topic_id`, or `null` to unfile)."""
     payload = request.json or {}
-    title = (payload.get("title") or "").strip()
-    if not title:
-        return _document_error_response("invalid_title", "Title cannot be empty.", 400)
+    if "title" not in payload and "topic_id" not in payload:
+        return _document_error_response("nothing_to_update", "Send a title or a topic_id.", 400)
 
     conn = sqlite3.connect(DB_PATH)
-    ok = docstore.rename_document(conn, user["id"], document_id, title)
-    conn.close()
-    if not ok:
+    if not docstore.is_document_owner(conn, user["id"], document_id):
+        conn.close()
         return _document_error_response("not_found", "Document not found.", 404)
+
+    if "title" in payload:
+        title = (payload.get("title") or "").strip()
+        if not title:
+            conn.close()
+            return _document_error_response("invalid_title", "Title cannot be empty.", 400)
+        docstore.rename_document(conn, user["id"], document_id, title)
+
+    if "topic_id" in payload:
+        topic_id, topic_error = _resolve_document_topic(conn, user["id"], payload)
+        if topic_error:
+            conn.close()
+            return topic_error
+        learner_topics.set_document_topic(conn, user["id"], document_id, topic_id)
+
+    conn.close()
     return jsonify({"ok": True})
 
 
@@ -793,6 +963,11 @@ def save_my_quiz_answer(user, document_id):
         return _document_error_response("invalid_question_index", "question_index must be a non-negative integer.", 400)
     if not isinstance(selected_index, int) or isinstance(selected_index, bool) or selected_index < 0:
         return _document_error_response("invalid_selected_index", "selected_index must be a non-negative integer.", 400)
+    # Where the answer was given: the quick check after a topic, a Review session, or
+    # the Final check at the end of the material. Stored with the answer history.
+    context = payload.get("context", "topic")
+    if context not in docstore.QUICK_CHECK_CONTEXTS:
+        return _document_error_response("invalid_context", "context must be topic, review or final.", 400)
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -800,11 +975,47 @@ def save_my_quiz_answer(user, document_id):
         conn.close()
         return _document_error_response("not_found", "Document not found.", 404)
 
-    result = docstore.save_quiz_answer(conn, user["id"], document_id, topic_id, question_index, selected_index)
+    result = docstore.save_quiz_answer(
+        conn, user["id"], document_id, topic_id, question_index, selected_index, context
+    )
     conn.close()
     if result is None:
         return _document_error_response("invalid_question", "That quiz question doesn't exist.", 400)
     return jsonify(result)
+
+
+@app.route("/api/documents/<int:document_id>/quick-checks/flag", methods=["POST"])
+@require_user
+def flag_my_quick_check(user, document_id):
+    """Learner reports a quick-check question as wrong or confusing. It's hidden right
+    away, its answers stop counting, and (if AI is on for them) a replacement is
+    written in the background."""
+    payload = request.json or {}
+    topic_id = payload.get("topic_id")
+    question_index = payload.get("question_index")
+    reason = payload.get("reason")
+    if not isinstance(topic_id, str) or not topic_id:
+        return _document_error_response("missing_topic_id", "topic_id is required.", 400)
+    if not isinstance(question_index, int) or isinstance(question_index, bool) or question_index < 0:
+        return _document_error_response("invalid_question_index", "question_index must be a non-negative integer.", 400)
+    if reason is not None and (not isinstance(reason, str) or len(reason) > 500):
+        return _document_error_response("invalid_reason", "reason must be text of at most 500 characters.", 400)
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    if not docstore.is_document_owner(conn, user["id"], document_id):
+        conn.close()
+        return _document_error_response("not_found", "Document not found.", 404)
+    hidden = docstore.flag_quick_check_question(
+        conn, user["id"], document_id, topic_id, question_index, (reason or "").strip() or None
+    )
+    consent = docstore.get_user_settings(conn, user["id"])["ai_consent"]
+    conn.close()
+    if hidden is None:
+        return _document_error_response("invalid_question", "That quiz question doesn't exist.", 400)
+
+    replacing = consent == "accepted" and regenerate_quick_check(DB_PATH, document_id, topic_id)
+    return jsonify({"ok": True, "replacement_requested": bool(replacing)})
 
 
 def _parse_position_anchor(raw):

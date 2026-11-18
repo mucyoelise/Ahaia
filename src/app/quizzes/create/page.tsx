@@ -274,7 +274,7 @@ export default function CreateQuizPage() {
             >
               <FaArrowLeft className="text-gray-400" />
             </Link>
-            <h1 className="text-2xl font-bold bg-gradient-to-r from-violet-400 to-sky-400 text-transparent bg-clip-text">
+            <h1 className="text-2xl font-bold text-white">
               Create New Quiz Question
             </h1>
           </div>

@@ -99,13 +99,34 @@ export interface StudyCard {
   enhanced?: EnhancedCard | null;
 }
 
+// What the browser gets before answering: no correct answer, no explanation.
+// `index` is the question's stored position; it never shifts when another
+// question in the topic is reported and removed.
 export interface QuickCheckQuestion {
+  index: number;
   question: string;
   options: string[];
-  correct_index: number;
-  explanation: string;
   group_id: string | null;
 }
+
+// Returned by the server once the learner has answered.
+export interface QuizResult {
+  selected_index: number;
+  correct: boolean;
+  correct_index: number;
+  explanation: string;
+}
+
+// Latest answer per question: {topic_id: {question index: result}}.
+export type QuizResults = Record<string, Record<string, QuizResult>>;
+
+// Where a quick-check question is being answered.
+export type QuizContext = 'topic' | 'review' | 'final';
+
+// Anchor id for the Final check at the end of a material (it isn't one topic).
+export const FINAL_CHECK_ID = '__final__';
+// The Final check asks at most this many questions, missed ones first.
+export const FINAL_CHECK_MAX_QUESTIONS = 10;
 
 export interface Topic {
   id: string;
@@ -141,11 +162,13 @@ export interface SavedDocumentDetail {
   created_at: string;
   last_studied_at: string | null;
   card_count: number;
+  topic_id?: number | null;
+  topic_name?: string | null;
   topics: Topic[];
   warnings: DocumentWarning[];
   last_card_index: number;
   last_position: PositionAnchor | null;
-  quiz_answers: Record<string, (number | null)[]>;
+  quiz_results: QuizResults;
 }
 
 // The playable sequence is topics and cards flattened together, with a short
@@ -164,7 +187,9 @@ export type PlaybackItem =
       cardIndexInTopic: number;
       totalCardsInTopic: number;
     }
-  | { kind: 'quiz_check'; id: string; topic: Topic; topicIndex: number; totalTopics: number };
+  // mode 'topic': after that topic's cards. 'review': missed questions again in Review.
+  // 'final': once at the end of the material, across all topics (topic = the last one).
+  | { kind: 'quiz_check'; id: string; mode: QuizContext; topic: Topic; topicIndex: number; totalTopics: number };
 
 export const TOPIC_INTRO_SECONDS = 4;
 
@@ -208,15 +233,33 @@ function buildPlaybackItems(topics: Topic[]): PlaybackItem[] {
       });
     });
     if (topic.quick_check && topic.quick_check.length > 0) {
-      items.push({ kind: 'quiz_check', id: `quiz-${topic.id}`, topic, topicIndex, totalTopics: topics.length });
+      items.push({ kind: 'quiz_check', id: `quiz-${topic.id}`, mode: 'topic', topic, topicIndex, totalTopics: topics.length });
     }
   });
+  // Final check: asks again the questions from the whole material, missed ones
+  // first. Only when 2+ topics have questions; with one, it would just repeat the
+  // quick check the learner finished a moment ago.
+  if (topics.filter((t) => (t.quick_check?.length ?? 0) > 0).length >= 2) {
+    const last = topics.length - 1;
+    items.push({ kind: 'quiz_check', id: 'quiz-final', mode: 'final', topic: topics[last], topicIndex: last, totalTopics: topics.length });
+  }
   return items;
 }
 
-// Review mode is a flat list of cards only (no topic intros) — every part of
-// every logical card (group_id) that is marked Confused or Saved, in document order.
-function buildReviewItems(topics: Topic[]): PlaybackItem[] {
+// Topics with at least one quick-check question whose latest answer is wrong.
+export function topicsWithMissedQuestions(topics: Topic[], quizResults: QuizResults): string[] {
+  return topics
+    .filter((topic) =>
+      (topic.quick_check || []).some((q) => quizResults[topic.id]?.[String(q.index)]?.correct === false)
+    )
+    .map((topic) => topic.id);
+}
+
+// Review mode (no topic intros): every part of every logical card (group_id) that
+// is marked Confused or Saved, in document order, and after each topic's cards its
+// missed quick-check questions again. `missedQuizTopics` is fixed when Review
+// starts, so answering one correctly doesn't pull the screen out from under them.
+function buildReviewItems(topics: Topic[], missedQuizTopics: string[] = []): PlaybackItem[] {
   const qualifyingGroups = new Set<string>();
   topics.forEach((topic) => {
     topic.cards.forEach((card) => {
@@ -239,6 +282,9 @@ function buildReviewItems(topics: Topic[]): PlaybackItem[] {
         totalCardsInTopic: topic.cards.length,
       });
     });
+    if (missedQuizTopics.includes(topic.id) && (topic.quick_check?.length ?? 0) > 0) {
+      items.push({ kind: 'quiz_check', id: `review-quiz-${topic.id}`, mode: 'review', topic, topicIndex, totalTopics: topics.length });
+    }
   });
   return items;
 }
@@ -336,20 +382,6 @@ function pendingCardProgress(documentId: number) {
   return result;
 }
 
-// Server quiz answers, with any answers still waiting to be sent laid over them.
-function withPendingQuizAnswers(documentId: number, answers: Record<string, (number | null)[]>) {
-  const merged: Record<string, (number | null)[]> = {};
-  Object.entries(answers || {}).forEach(([topicId, list]) => (merged[topicId] = [...list]));
-  progressQueue.pendingFor(documentId).forEach((payload) => {
-    if (payload.kind !== 'quiz') return;
-    const list = merged[payload.topicId] || [];
-    while (list.length <= payload.questionIndex) list.push(null);
-    list[payload.questionIndex] = payload.selectedIndex;
-    merged[payload.topicId] = list;
-  });
-  return merged;
-}
-
 function overlayProgress(topics: Topic[], progress: Map<string, { status: CardStatus; saved: boolean }>): Topic[] {
   if (progress.size === 0) return topics;
   return topics.map((topic) => ({
@@ -396,10 +428,14 @@ export type PositionAnchor =
   | { kind: 'card'; group_id: string; part_number: number }
   | { kind: 'topic_intro' | 'quiz_check'; topic_id: string };
 
+function anchorTopicId(item: Exclude<PlaybackItem, { kind: 'card' }>) {
+  return item.kind === 'quiz_check' && item.mode === 'final' ? FINAL_CHECK_ID : item.topic.id;
+}
+
 function positionAnchor(item: PlaybackItem | undefined): PositionAnchor | null {
   if (!item) return null;
   if (item.kind === 'card') return { kind: 'card', group_id: item.card.group_id, part_number: item.card.part_number };
-  return { kind: item.kind, topic_id: item.topic.id };
+  return { kind: item.kind, topic_id: anchorTopicId(item) };
 }
 
 function resolvePositionIndex(items: PlaybackItem[], anchor: PositionAnchor | null | undefined, fallbackIndex: number) {
@@ -407,7 +443,7 @@ function resolvePositionIndex(items: PlaybackItem[], anchor: PositionAnchor | nu
     const index = items.findIndex((item) =>
       anchor.kind === 'card'
         ? item.kind === 'card' && item.card.group_id === anchor.group_id && item.card.part_number === anchor.part_number
-        : item.kind === anchor.kind && item.topic.id === anchor.topic_id
+        : item.kind !== 'card' && item.kind === anchor.kind && anchorTopicId(item) === anchor.topic_id
     );
     if (index >= 0) return index;
   }
@@ -478,7 +514,9 @@ interface ReelStore {
   sessionAiConsent: boolean;
   simplifiedMode: boolean;
   enhancementStatus: { status: string; total_topics: number; completed_topics: number };
-  quizAnswers: Record<string, (number | null)[]>;
+  quizResults: QuizResults;
+  // Topics whose missed questions are part of the current Review session.
+  reviewQuizTopics: string[];
   explainSheet: ExplainSheetState;
 
   // True once a Got it / Confused / Save change has failed to reach the server
@@ -519,7 +557,11 @@ interface ReelStore {
   toggleSimplifiedMode: () => void;
   setEnhancementStatus: (status: { status: string; total_topics: number; completed_topics: number }) => void;
   mergeEnhancedTopics: (topics: Topic[]) => void;
-  answerQuizQuestion: (topicId: string, questionIndex: number, selectedIndex: number) => void;
+  // Sends the answer to be checked by the server (it alone has the correct answer)
+  // and returns the result, or null if it couldn't be checked (offline, etc.).
+  submitQuizAnswer: (topicId: string, questionIndex: number, selectedIndex: number, context: QuizContext) => Promise<QuizResult | null>;
+  // Reports a question as wrong or confusing; it disappears from this material.
+  reportQuizQuestion: (topicId: string, questionIndex: number, reason: string | null) => Promise<boolean>;
   jumpToCardByGroupId: (groupId: string) => void;
 
   openExplainSheet: (groupId: string, cardTitle: string) => void;
@@ -589,7 +631,8 @@ export const useReelStore = create<ReelStore>()(
       sessionAiConsent: readSessionAiConsent(),
       simplifiedMode: true, // "By default, show the simplified version" once it exists
       enhancementStatus: { status: 'not_started', total_topics: 0, completed_topics: 0 },
-      quizAnswers: {},
+      quizResults: {},
+      reviewQuizTopics: [],
       explainSheet: CLOSED_EXPLAIN_SHEET,
       progressSyncFailing: false,
 
@@ -613,7 +656,7 @@ export const useReelStore = create<ReelStore>()(
           reviewMode: false,
           explainSheet: CLOSED_EXPLAIN_SHEET,
           enhancementStatus: { status: 'not_started', total_topics: 0, completed_topics: 0 },
-          quizAnswers: {},
+          quizResults: {},
         });
       },
 
@@ -664,7 +707,7 @@ export const useReelStore = create<ReelStore>()(
           reviewMode: false,
           explainSheet: CLOSED_EXPLAIN_SHEET,
           enhancementStatus: { status: 'not_started', total_topics: 0, completed_topics: 0 },
-          quizAnswers: withPendingQuizAnswers(detail.id, detail.quiz_answers || {}),
+          quizResults: detail.quiz_results || {},
         });
       },
 
@@ -688,7 +731,7 @@ export const useReelStore = create<ReelStore>()(
           explainSheet: CLOSED_EXPLAIN_SHEET,
           reviewPlaybackItems: [],
           enhancementStatus: { status: 'not_started', total_topics: 0, completed_topics: 0 },
-          quizAnswers: {},
+          quizResults: {},
         });
       },
 
@@ -774,7 +817,7 @@ export const useReelStore = create<ReelStore>()(
           return {
             topics,
             playbackItems: buildPlaybackItems(topics),
-            reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics) : state.reviewPlaybackItems,
+            reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics, state.reviewQuizTopics) : state.reviewPlaybackItems,
           };
         });
         queueProgressSync(get().documentId, get().topics, groupId);
@@ -789,20 +832,24 @@ export const useReelStore = create<ReelStore>()(
           return {
             topics,
             playbackItems: buildPlaybackItems(topics),
-            reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics) : state.reviewPlaybackItems,
+            reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics, state.reviewQuizTopics) : state.reviewPlaybackItems,
           };
         });
         queueProgressSync(get().documentId, get().topics, groupId);
       },
 
       enterReviewMode: () => {
-        set((state) => ({
+        set((state) => {
+          const reviewQuizTopics = topicsWithMissedQuestions(state.topics, state.quizResults);
+          return {
           reviewMode: true,
-          reviewPlaybackItems: buildReviewItems(state.topics),
+          reviewQuizTopics,
+          reviewPlaybackItems: buildReviewItems(state.topics, reviewQuizTopics),
           currentIndex: 0,
           finished: false,
           isPlaying: false,
-        }));
+          };
+        });
       },
 
       exitReviewMode: () => {
@@ -841,24 +888,74 @@ export const useReelStore = create<ReelStore>()(
             topics,
             playbackItems,
             currentIndex,
-            reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics) : state.reviewPlaybackItems,
+            reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics, state.reviewQuizTopics) : state.reviewPlaybackItems,
           };
         });
       },
 
-      answerQuizQuestion: (topicId, questionIndex, selectedIndex) => {
-        set((state) => {
-          const topic = state.topics.find((t) => t.id === topicId);
-          const questionCount = topic?.quick_check?.length || 0;
-          const existing = state.quizAnswers[topicId] || new Array(questionCount).fill(null);
-          const next = [...existing];
-          next[questionIndex] = selectedIndex;
-          return { quizAnswers: { ...state.quizAnswers, [topicId]: next } };
-        });
-        // Quick checks only exist on saved documents (they come from AI enhancement),
-        // so there's always a documentId once a student can answer one.
+      submitQuizAnswer: async (topicId, questionIndex, selectedIndex, context) => {
+        // Quick checks only exist on saved documents (they come from AI enhancement).
         const { documentId } = get();
-        if (documentId) progressQueue.enqueue(documentId, { kind: 'quiz', topicId, questionIndex, selectedIndex });
+        const token = useAuthStore.getState().token;
+        if (!documentId || !token) return null;
+        try {
+          const response = await fetch(`${API_URL}/api/documents/${documentId}/quiz-answers`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ topic_id: topicId, question_index: questionIndex, selected_index: selectedIndex, context }),
+          });
+          if (!response.ok) return null;
+          const result: QuizResult = await response.json();
+          if (get().documentId !== documentId) return result; // learner switched documents meanwhile
+          set((state) => ({
+            quizResults: {
+              ...state.quizResults,
+              [topicId]: { ...(state.quizResults[topicId] || {}), [String(questionIndex)]: result },
+            },
+          }));
+          return result;
+        } catch {
+          return null;
+        }
+      },
+
+      reportQuizQuestion: async (topicId, questionIndex, reason) => {
+        const { documentId } = get();
+        const token = useAuthStore.getState().token;
+        if (!documentId || !token) return false;
+        try {
+          const response = await fetch(`${API_URL}/api/documents/${documentId}/quick-checks/flag`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ topic_id: topicId, question_index: questionIndex, reason }),
+          });
+          if (!response.ok) return false;
+        } catch {
+          return false;
+        }
+        if (get().documentId !== documentId) return true;
+        // Remove it locally, keeping the learner on the screen they're on. (If it was
+        // the topic's last question, that quick-check screen goes away entirely.)
+        set((state) => {
+          const topics = state.topics.map((topic) =>
+            topic.id === topicId
+              ? { ...topic, quick_check: (topic.quick_check || []).filter((q) => q.index !== questionIndex) }
+              : topic
+          );
+          const topicResults = { ...(state.quizResults[topicId] || {}) };
+          delete topicResults[String(questionIndex)];
+          const playbackItems = buildPlaybackItems(topics);
+          const currentIndex = state.reviewMode
+            ? state.currentIndex
+            : resolvePositionIndex(playbackItems, positionAnchor(state.playbackItems[state.currentIndex]), state.currentIndex);
+          return {
+            topics,
+            playbackItems,
+            currentIndex,
+            quizResults: { ...state.quizResults, [topicId]: topicResults },
+          };
+        });
+        return true;
       },
 
       jumpToCardByGroupId: (groupId) => {
@@ -908,17 +1005,15 @@ export function countSaved(topics: Topic[]): number {
   return countLogicalCards(topics, (card) => card.saved);
 }
 
-export function countQuizStats(topics: Topic[], quizAnswers: Record<string, (number | null)[]>) {
+export function countQuizStats(topics: Topic[], quizResults: QuizResults) {
   let correct = 0;
   let answered = 0;
   topics.forEach((topic) => {
-    const questions = topic.quick_check || [];
-    const answers = quizAnswers[topic.id] || [];
-    questions.forEach((question, index) => {
-      const selected = answers[index];
-      if (selected === null || selected === undefined) return;
+    (topic.quick_check || []).forEach((question) => {
+      const result = quizResults[topic.id]?.[String(question.index)];
+      if (!result) return;
       answered += 1;
-      if (selected === question.correct_index) correct += 1;
+      if (result.correct) correct += 1;
     });
   });
   return { correct, answered };

@@ -71,7 +71,7 @@ export default function ProgressPage() {
       <Header />
       <main className="flex-1 p-4 sm:p-8">
         <div className="w-full max-w-3xl mx-auto">
-          <h1 className="text-3xl sm:text-4xl font-bold mb-2 bg-gradient-to-r from-violet-400 to-sky-400 text-transparent bg-clip-text">
+          <h1 className="text-3xl sm:text-4xl font-bold mb-2 text-white">
             Your Progress
           </h1>
           <p className="text-gray-400 mb-8">See what you know and what to practice next.</p>

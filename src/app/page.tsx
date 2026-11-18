@@ -8,7 +8,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { 
   HiSparkles, 
   HiFire, 
-  HiOutlineCpuChip, 
   HiOutlineDocumentText, 
   HiOutlineArrowUpTray, 
   HiOutlineAcademicCap, 
@@ -18,7 +17,6 @@ import {
 import {
   FiTrendingUp,
   FiClock,
-  FiBookOpen,
   FiUploadCloud,
   FiLayers,
   FiPlay,
@@ -32,6 +30,8 @@ import { useAuthStore } from './store/useAuthStore';
 import { useReelStore, topicColor, ChunkResponse, SavedDocumentDetail, discardPendingSync } from './store/useReelStore';
 import ReelPlayer from './components/reels/ReelPlayer';
 import ProgressSyncNotice from './components/ui/ProgressSyncNotice';
+import PursuingTopics from './components/topics/PursuingTopics';
+import TopicPicker, { TopicRef } from './components/topics/TopicPicker';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -53,24 +53,6 @@ interface UserAttempt {
   topic_name: string | null;
   question_text: string;
 }
-
-const SAMPLE_LESSONS = [
-  {
-    title: 'Neural Latent Space',
-    tag: 'Deep Learning',
-    content: `Latent space is a lower-dimensional manifold where neural networks embed high-dimensional data. Variational Autoencoders enforce a continuous Gaussian prior on this space using Kullback-Leibler divergence. Through spherical linear interpolation (slerp), learners can traverse semantic manifolds without distortion. Each vector coordinate corresponds to disentangled cognitive representations.`
-  },
-  {
-    title: 'Quantum Tensor Networks',
-    tag: 'Quantum STEM',
-    content: `Matrix Product States (MPS) compress quantum state vectors by capturing entanglement area laws. Tensor contraction over shared bond dimensions bypasses the exponential curse of Hilbert space. Physical ground states exhibit bounded local entanglement entropy, enabling classical simulation of many-body quantum systems.`
-  },
-  {
-    title: 'Spatial Manifolds & Topology',
-    tag: 'Differential Geometry',
-    content: `A Riemannian manifold is a real, smooth manifold equipped with an inner product on each tangent space. The Riemann curvature tensor measures the non-commutativity of covariant derivatives during parallel transport. In general relativity and topological data analysis, geodesics define the shortest cognitive pathways across curved manifolds.`
-  }
-];
 
 export default function HomePage() {
   const router = useRouter();
@@ -111,6 +93,10 @@ export default function HomePage() {
   } | null>(null);
   const [pendingEnhanceDocumentId, setPendingEnhanceDocumentId] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Which course/topic the learner is filing this upload under (optional).
+  const [uploadTopic, setUploadTopic] = useState<TopicRef | null>(null);
+  const [topicsRefreshKey, setTopicsRefreshKey] = useState(0);
+  const [manageTopicsOpen, setManageTopicsOpen] = useState(false);
 
   // AI availability (is a provider configured at all) and this student's own
   // consent choice — fetched once so we know whether to ever mention AI features.
@@ -324,10 +310,13 @@ export default function HomePage() {
           content_hash: body.content_hash,
           topics: body.topics,
           warnings: body.warnings,
+          ...(uploadTopic ? { topic_id: uploadTopic.id } : {}),
         }),
       });
       const saveBody = await response.json();
       if (!response.ok) return; // saving failed quietly — studying still works this session
+      // Filing under a topic adds it to "Currently Pursuing", so refresh that section.
+      if (uploadTopic) setTopicsRefreshKey((k) => k + 1);
 
       if (saveBody.duplicate) {
         setDuplicatePrompt({ freshChunk: body, existing: saveBody.document });
@@ -464,7 +453,7 @@ export default function HomePage() {
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
           {/* Logo & Brand */}
           <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500/20 to-blue-600/30 border border-blue-500/30 flex items-center justify-center text-sky-400 shadow-inner group-hover:border-blue-400/50 transition-colors">
+            <div className="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-sky-400 shadow-inner group-hover:border-blue-400/50 transition-colors">
               <HiSparkles className="w-4 h-4 text-sky-400" />
             </div>
             <span className="text-xl font-bold tracking-tight text-white">Ahaia</span>
@@ -505,7 +494,7 @@ export default function HomePage() {
 
                 {/* User avatar & dropdown */}
                 <div className="flex items-center gap-2 bg-surface border border-slate-700/80 rounded-full pl-2 pr-3 py-1">
-                  <span className="w-6 h-6 rounded-full bg-gradient-to-tr from-blue-600 to-sky-600 flex items-center justify-center text-xs font-bold text-on-accent">
+                  <span className="w-6 h-6 rounded-full bg-blue-600 flex items-center justify-center text-xs font-bold text-on-accent">
                     {user.email.charAt(0).toUpperCase()}
                   </span>
                   <span className="text-xs text-slate-300 max-w-[120px] truncate" title={user.email}>
@@ -544,22 +533,25 @@ export default function HomePage() {
       <main className="max-w-7xl mx-auto w-full px-6 py-8 space-y-10 flex-1 z-10">
         
         {/* Welcome & Learner Status Banner */}
-        <div className="relative rounded-3xl bg-gradient-to-r from-panel via-raised to-panel border border-blue-500/20 p-6 sm:p-8 overflow-hidden shadow-2xl">
+        <div className="relative rounded-3xl bg-panel border border-blue-500/20 p-6 sm:p-8 overflow-hidden shadow-2xl">
           <div className="relative z-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/50 border border-emerald-500/30 text-emerald-300 text-xs font-semibold tracking-wide">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                LEARNER COGNITIVE CONSOLE
-              </div>
+              <p
+                suppressHydrationWarning
+                className="text-xs font-medium uppercase tracking-[0.2em] text-slate-400"
+              >
+                {new Date().toLocaleDateString(undefined, {
+                  weekday: 'long',
+                  month: 'long',
+                  day: 'numeric',
+                })}
+              </p>
               <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
                 Welcome back,{' '}
                 <span className="text-sky-400">
                   {user ? user.email.split('@')[0] : 'Learner'}
                 </span>
               </h1>
-              <p className="text-slate-400 text-sm sm:text-base leading-relaxed">
-                Your micro-learning rhythm is active. Review your real-time comprehension metrics, active courses, or synthesize research papers into 90-second streams.
-              </p>
             </div>
 
             {/* Quick Actions Bar */}
@@ -571,13 +563,6 @@ export default function HomePage() {
                 <FiPlay className="w-4 h-4 fill-on-accent" />
                 <span>Start Daily Quiz</span>
               </Link>
-              <a
-                href="#chunker-studio"
-                className="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all hover:border-white/30"
-              >
-                <HiOutlineDocumentText className="w-4 h-4 text-sky-400" />
-                <span>Upload Document</span>
-              </a>
             </div>
           </div>
         </div>
@@ -608,7 +593,7 @@ export default function HomePage() {
             <div>
               <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
                 <div 
-                  className="h-full bg-gradient-to-r from-blue-500 via-sky-400 to-indigo-400 rounded-full transition-all duration-500"
+                  className="h-full bg-blue-500 rounded-full transition-all duration-500"
                   style={{ width: `${overallMastery}%` }}
                 />
               </div>
@@ -700,84 +685,13 @@ export default function HomePage() {
 
         </div>
 
-        {/* Section 2: Courses & Topics Currently Pursuing */}
-        <section className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-                <FiBookOpen className="text-sky-400" />
-                <span>Courses &amp; Topics Currently Pursuing</span>
-              </h2>
-              <p className="text-slate-400 text-xs sm:text-sm">
-                Real-time comprehension gauges across your enrolled STEM learning manifolds.
-              </p>
-            </div>
-
-            <Link
-              href="/quizzes"
-              className="text-xs text-sky-400 hover:text-sky-300 font-semibold flex items-center gap-1.5 self-start sm:self-auto"
-            >
-              <span>Explore All Quizzes</span>
-              <FiArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            {topics.map((topic, i) => {
-              const masteryPercent = topic.mastery !== null ? Math.round(topic.mastery * 100) : 0;
-              const statusColor = 
-                topic.status === 'mastered' ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30' :
-                topic.status === 'improving' ? 'text-amber-400 bg-amber-500/10 border-amber-500/30' :
-                topic.status === 'learning' ? 'text-sky-400 bg-sky-500/10 border-sky-500/30' :
-                'text-slate-400 bg-slate-800 border-slate-700';
-
-              return (
-                <div 
-                  key={topic.topic_id || i}
-                  className="rounded-2xl bg-panel/90 border border-slate-800 p-5 flex flex-col justify-between hover:border-slate-700 transition-all hover:shadow-xl group"
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className={`text-[10px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${statusColor}`}>
-                        {topic.status.replace('_', ' ')}
-                      </span>
-                      <HiOutlineCpuChip className="w-4 h-4 text-slate-500 group-hover:text-sky-400 transition-colors" />
-                    </div>
-
-                    <h3 className="font-bold text-slate-100 text-sm leading-snug line-clamp-2">
-                      {topic.name}
-                    </h3>
-                  </div>
-
-                  <div className="pt-4 space-y-3">
-                    <div>
-                      <div className="flex justify-between text-xs mb-1 font-mono">
-                        <span className="text-slate-400">Understanding</span>
-                        <span className="font-bold text-white">{masteryPercent}%</span>
-                      </div>
-                      <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                        <div 
-                          className="h-full bg-gradient-to-r from-blue-500 to-sky-400 rounded-full transition-all duration-500"
-                          style={{ width: `${masteryPercent}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-1 text-[11px] text-slate-500">
-                      <span>{topic.attempt_count} attempts</span>
-                      <Link
-                        href={`/quizzes`}
-                        className="text-sky-400 hover:text-sky-300 font-semibold flex items-center gap-1 group-hover:underline"
-                      >
-                        Practice <FiArrowRight className="w-3 h-3" />
-                      </Link>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+        {/* Section 2: Courses & Topics Currently Pursuing (learner-controlled) */}
+        <PursuingTopics
+          token={token}
+          refreshKey={topicsRefreshKey}
+          manageOpen={manageTopicsOpen}
+          onManageOpenChange={setManageTopicsOpen}
+        />
 
         {/* Section 3: Document Synthesizer & Reel Chunker Studio */}
         <section id="chunker-studio" className="space-y-4 pt-4">
@@ -794,27 +708,6 @@ export default function HomePage() {
                 Upload your research paper, lecture notes, or textbooks to segment them into 90-second animated reel streams.
               </p>
             </div>
-
-            {/* Preset Samples */}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-slate-400">Quick Samples:</span>
-              {SAMPLE_LESSONS.map((sample, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    setInputContent(sample.content);
-                    setUploadFileName(sample.title);
-                    setActiveTab('text');
-                    clearChunkedDocument();
-                    setChunkError(null);
-                  }}
-                  className="px-2.5 py-1 rounded-lg text-xs bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
-                >
-                  {sample.title}
-                </button>
-              ))}
-            </div>
           </div>
 
           {/* Chunker Studio Container */}
@@ -824,6 +717,24 @@ export default function HomePage() {
               {/* Input Area (Upload or Direct Paste) - 7 cols */}
               <div className="lg:col-span-7 space-y-4">
                 
+                {token && (
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-medium text-slate-300">
+                      Which course or topic is this for? <span className="text-slate-500 font-normal">(optional)</span>
+                    </p>
+                    <TopicPicker
+                      token={token}
+                      value={uploadTopic}
+                      onChange={setUploadTopic}
+                      onAddNew={() => setManageTopicsOpen(true)}
+                      refreshKey={topicsRefreshKey}
+                      disabled={isChunking}
+                      placeholder="Choose one of your topics"
+                      label="Topic for this material"
+                    />
+                  </div>
+                )}
+
                 {/* Tabs */}
                 <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
                   <button
@@ -1049,9 +960,6 @@ export default function HomePage() {
                     <FiPlay className="w-4 h-4 fill-on-accent" />
                     <span>Start Studying from the Beginning</span>
                   </button>
-                  <p className="text-[11px] text-slate-500 text-center mt-2">
-                    Or tap &quot;Start here&quot; on any topic above to jump right to it.
-                  </p>
                 </div>
               </div>
 

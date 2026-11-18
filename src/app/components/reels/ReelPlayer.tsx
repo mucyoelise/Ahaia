@@ -42,7 +42,7 @@ const ReelPlayer: React.FC = () => {
     hasSeenNavHint,
     notesSheetOpen,
     welcomeBackMessage,
-    quizAnswers,
+    quizResults,
     explainSheet,
     enhancementStatus,
     nextItem,
@@ -387,8 +387,10 @@ const ReelPlayer: React.FC = () => {
   const topicNumber = currentItem.topicIndex + 1;
   const totalTopics = currentItem.totalTopics;
   const positionLabel = reviewMode
-    ? `Review mode · Card ${currentIndex + 1} of ${items.length}`
-    : currentItem.kind === 'card'
+    ? `Review mode · ${currentIndex + 1} of ${items.length}`
+    : currentItem.kind === 'quiz_check' && currentItem.mode === 'final'
+      ? 'Final check'
+      : currentItem.kind === 'card'
       ? `Topic ${topicNumber} of ${totalTopics} · Card ${currentItem.cardIndexInTopic + 1} of ${currentItem.totalCardsInTopic}`
       : `Topic ${topicNumber} of ${totalTopics}`;
 
@@ -397,7 +399,7 @@ const ReelPlayer: React.FC = () => {
   const understoodCount = countUnderstood(topics);
   const confusedCount = countConfused(topics);
   const savedCount = countSaved(topics);
-  const quizStats = countQuizStats(topics, quizAnswers);
+  const quizStats = countQuizStats(topics, quizResults);
   const remainingToReview = topics.reduce((total, topic) => {
     const groupIds = new Set<string>();
     topic.cards.forEach((card) => {
@@ -425,7 +427,7 @@ const ReelPlayer: React.FC = () => {
     >
       {/* Reel Container with click/touch interaction */}
       <div
-        className="relative w-full h-full max-w-md mx-auto bg-gradient-to-b from-gray-900 to-canvas overflow-hidden"
+        className="relative w-full h-full max-w-md mx-auto bg-canvas overflow-hidden"
         onClick={handleInteraction}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
@@ -504,18 +506,18 @@ const ReelPlayer: React.FC = () => {
             ))}
 
             <div className="absolute inset-0 opacity-0 hover:opacity-10 transition-opacity duration-300 pointer-events-none flex">
-              <div className="w-1/3 h-full bg-gradient-to-r from-white to-transparent" />
+              <div className="w-1/3 h-full bg-white/50" />
               <div className="w-1/3 h-full flex items-center justify-center">
                 <div className="w-16 h-16 rounded-full border-2 border-white opacity-50" />
               </div>
-              <div className="w-1/3 h-full bg-gradient-to-l from-white to-transparent" />
+              <div className="w-1/3 h-full bg-white/50" />
             </div>
 
             {/* Fixed header zone: row 1 progress, row 2 position label + controls.
                 Nothing else is ever positioned inside this zone, and card content
                 (Reel.tsx) starts exactly below it (HEADER_ZONE_HEIGHT). */}
             <div
-              className="absolute top-0 inset-x-0 z-20 flex flex-col justify-center gap-2 px-4 bg-gradient-to-b from-canvas/85 via-canvas/55 to-transparent"
+              className="absolute top-0 inset-x-0 z-20 flex flex-col justify-center gap-2 px-4 bg-canvas/90 backdrop-blur-sm"
               style={{ height: HEADER_ZONE_HEIGHT }}
             >
               {useSegmentedBar ? (

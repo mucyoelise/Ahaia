@@ -140,7 +140,92 @@ def init_documents_tables(conn: sqlite3.Connection) -> None:
         """
     )
 
+    # Every quick-check answer ever given (quiz_answers only keeps the latest one per
+    # question). This history is what feeds topic understanding, so a wrong answer
+    # followed by a right one on retry counts as both, in order.
+    has_attempt_log = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'quick_check_attempts'"
+    ).fetchone()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS quick_check_attempts (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            document_id INTEGER NOT NULL,
+            topic_id TEXT NOT NULL,
+            question_index INTEGER NOT NULL,
+            selected_index INTEGER NOT NULL,
+            is_correct BOOLEAN NOT NULL,
+            context TEXT NOT NULL DEFAULT 'topic',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            CHECK (context IN ('topic', 'review', 'final')),
+            FOREIGN KEY (user_id) REFERENCES users (id),
+            FOREIGN KEY (document_id) REFERENCES documents (id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_quick_check_attempts_user ON quick_check_attempts (user_id, created_at)"
+    )
+    if not has_attempt_log:
+        # One-time backfill so answers given before this table existed still count.
+        conn.execute(
+            """
+            INSERT INTO quick_check_attempts
+                (user_id, document_id, topic_id, question_index, selected_index, is_correct, created_at)
+            SELECT user_id, document_id, topic_id, question_index, selected_index, is_correct, updated_at
+            FROM quiz_answers
+            """
+        )
+
+    # Learner reports of a bad question, kept for whoever reviews AI quality.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS quick_check_flags (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            document_id INTEGER NOT NULL,
+            topic_id TEXT NOT NULL,
+            question_index INTEGER NOT NULL,
+            question_text TEXT NOT NULL,
+            reason TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users (id),
+            FOREIGN KEY (document_id) REFERENCES documents (id)
+        )
+        """
+    )
+
     conn.commit()
+
+
+QUICK_CHECK_CONTEXTS = ("topic", "review", "final")
+
+
+def public_quick_check(questions) -> list:
+    """What the learner's browser gets *before* answering: no correct answer and no
+    explanation (those come back from the answer endpoint). Reported questions are
+    left out, and each keeps its stored `index` so answers never shift onto the
+    wrong question when one is removed."""
+    return [
+        {
+            "index": index,
+            "question": q["question"],
+            "options": q["options"],
+            "group_id": q.get("group_id"),
+        }
+        for index, q in enumerate(questions or [])
+        if not q.get("hidden")
+    ]
+
+
+def _quiz_result(question: dict, selected_index: int, is_correct: bool) -> dict:
+    return {
+        "selected_index": selected_index,
+        "correct": bool(is_correct),
+        "correct_index": question["correct_index"],
+        "explanation": question["explanation"],
+    }
 
 
 def _count_logical_cards(topics: list) -> int:
@@ -165,14 +250,15 @@ def create_document(
     content_hash: str,
     topics: list,
     warnings: list,
+    topic_id=None,
 ) -> int:
     card_count = _count_logical_cards(topics)
     cursor = conn.execute(
         """
-        INSERT INTO documents (user_id, title, source_type, layout, content_hash, card_count, last_studied_at)
-        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        INSERT INTO documents (user_id, title, source_type, layout, content_hash, card_count, last_studied_at, topic_id)
+        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
         """,
-        (user_id, title, source_type, layout, content_hash, card_count),
+        (user_id, title, source_type, layout, content_hash, card_count, topic_id),
     )
     document_id = cursor.lastrowid
 
@@ -190,7 +276,12 @@ def create_document(
 
 def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int):
     doc = conn.execute(
-        "SELECT * FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id)
+        """
+        SELECT d.*, t.name AS topic_name FROM documents d
+        LEFT JOIN topics t ON t.id = d.topic_id
+        WHERE d.id = ? AND d.user_id = ?
+        """,
+        (document_id, user_id),
     ).fetchone()
     if not doc:
         return None
@@ -230,9 +321,10 @@ def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int
             else:
                 card["enhanced"] = None
 
-        topic["quick_check"] = quick_checks.get(topic["id"])
+        questions = quick_checks.get(topic["id"])
+        topic["quick_check"] = public_quick_check(questions) if questions is not None else None
 
-    quiz_answers = get_quiz_answers(conn, user_id, document_id)
+    quiz_results = get_quiz_results(conn, user_id, document_id, quick_checks)
 
     position_row = conn.execute(
         "SELECT last_card_index, last_anchor_json FROM document_position WHERE user_id = ? AND document_id = ?",
@@ -251,17 +343,23 @@ def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int
         "created_at": doc["created_at"],
         "last_studied_at": doc["last_studied_at"],
         "card_count": doc["card_count"],
+        "topic_id": doc["topic_id"],
+        "topic_name": doc["topic_name"],
         "topics": topics,
         "warnings": warnings,
         "last_card_index": last_card_index,
         "last_position": last_position,
-        "quiz_answers": quiz_answers,
+        "quiz_results": quiz_results,
     }
 
 
 def list_documents(conn: sqlite3.Connection, user_id: int) -> list:
     docs = conn.execute(
-        "SELECT * FROM documents WHERE user_id = ? ORDER BY COALESCE(last_studied_at, created_at) DESC",
+        """
+        SELECT d.*, t.name AS topic_name FROM documents d
+        LEFT JOIN topics t ON t.id = d.topic_id
+        WHERE d.user_id = ? ORDER BY COALESCE(d.last_studied_at, d.created_at) DESC
+        """,
         (user_id,),
     ).fetchall()
 
@@ -295,6 +393,8 @@ def list_documents(conn: sqlite3.Connection, user_id: int) -> list:
                 "created_at": doc["created_at"],
                 "last_studied_at": doc["last_studied_at"],
                 "card_count": doc["card_count"],
+                "topic_id": doc["topic_id"],
+                "topic_name": doc["topic_name"],
                 "understood_count": stats["understood"] or 0,
                 "confused_count": stats["confused"] or 0,
                 "saved_count": stats["saved"] or 0,
@@ -323,6 +423,8 @@ def delete_document(conn: sqlite3.Connection, user_id: int, document_id: int) ->
     conn.execute("DELETE FROM card_progress WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute("DELETE FROM document_position WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute("DELETE FROM quiz_answers WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    conn.execute("DELETE FROM quick_check_attempts WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    conn.execute("DELETE FROM quick_check_flags WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute("DELETE FROM document_cards WHERE document_id = ?", (document_id,))
     conn.execute("DELETE FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id))
     conn.commit()
@@ -338,6 +440,7 @@ def reset_progress(conn: sqlite3.Connection, user_id: int, document_id: int) -> 
 
     conn.execute("DELETE FROM card_progress WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute("DELETE FROM quiz_answers WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    conn.execute("DELETE FROM quick_check_attempts WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute(
         """
         INSERT INTO document_position (user_id, document_id, last_card_index, last_anchor_json, updated_at)
@@ -409,8 +512,7 @@ def is_document_owner(conn: sqlite3.Connection, user_id: int, document_id: int) 
 
 
 def get_quiz_answers(conn: sqlite3.Connection, user_id: int, document_id: int) -> dict:
-    """Returns {topic_id: [selected_index_or_None, ...]}, matching the shape the
-    player already keeps in memory, so a reload can restore it as-is."""
+    """Returns {topic_id: [selected_index_or_None, ...]} (latest answer per question)."""
     rows = conn.execute(
         "SELECT topic_id, question_index, selected_index FROM quiz_answers WHERE user_id = ? AND document_id = ?",
         (user_id, document_id),
@@ -427,20 +529,52 @@ def get_quiz_answers(conn: sqlite3.Connection, user_id: int, document_id: int) -
     return answers
 
 
+def get_quiz_results(conn: sqlite3.Connection, user_id: int, document_id: int, quick_checks: dict = None) -> dict:
+    """Latest answer per question, with the correct answer and explanation — safe to
+    send because the learner has already answered. Shape:
+    {topic_id: {str(question_index): {selected_index, correct, correct_index, explanation}}}"""
+    if quick_checks is None:
+        _, quick_checks = load_enhancement_state(conn, document_id)
+    rows = conn.execute(
+        "SELECT topic_id, question_index, selected_index, is_correct FROM quiz_answers WHERE user_id = ? AND document_id = ?",
+        (user_id, document_id),
+    ).fetchall()
+
+    results: dict = {}
+    for row in rows:
+        questions = quick_checks.get(row["topic_id"]) or []
+        if not (0 <= row["question_index"] < len(questions)) or questions[row["question_index"]].get("hidden"):
+            continue
+        results.setdefault(row["topic_id"], {})[str(row["question_index"])] = _quiz_result(
+            questions[row["question_index"]], row["selected_index"], row["is_correct"]
+        )
+    return results
+
+
 def save_quiz_answer(
-    conn: sqlite3.Connection, user_id: int, document_id: int, topic_id: str, question_index: int, selected_index: int
+    conn: sqlite3.Connection,
+    user_id: int,
+    document_id: int,
+    topic_id: str,
+    question_index: int,
+    selected_index: int,
+    context: str = "topic",
 ):
-    """Validates the question exists and computes correctness server-side (the
-    student's answer must never be trusted blindly), then upserts it. Returns
-    {"correct": bool}, or None if the topic/question doesn't exist."""
+    """Grades the answer server-side (the browser never has the correct answer until
+    it has answered), keeps it as the latest answer, and appends it to the history
+    that topic understanding is calculated from. Returns the result (correct answer
+    + explanation), or None if the question doesn't exist or was reported."""
     cards_row = conn.execute(
         "SELECT quick_checks_json FROM document_cards WHERE document_id = ?", (document_id,)
     ).fetchone()
     questions = json.loads(cards_row["quick_checks_json"]).get(topic_id) if cards_row else None
     if not questions or not (0 <= question_index < len(questions)):
         return None
+    question = questions[question_index]
+    if question.get("hidden") or not (0 <= selected_index < len(question["options"])):
+        return None
 
-    is_correct = selected_index == questions[question_index]["correct_index"]
+    is_correct = selected_index == question["correct_index"]
     conn.execute(
         """
         INSERT INTO quiz_answers (user_id, document_id, topic_id, question_index, selected_index, is_correct, updated_at)
@@ -450,8 +584,92 @@ def save_quiz_answer(
         """,
         (user_id, document_id, topic_id, question_index, selected_index, int(is_correct)),
     )
+    conn.execute(
+        """
+        INSERT INTO quick_check_attempts
+            (user_id, document_id, topic_id, question_index, selected_index, is_correct, context)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (user_id, document_id, topic_id, question_index, selected_index, int(is_correct), context),
+    )
+    conn.execute("UPDATE documents SET last_studied_at = CURRENT_TIMESTAMP WHERE id = ?", (document_id,))
     conn.commit()
-    return {"correct": is_correct}
+    return _quiz_result(question, selected_index, is_correct)
+
+
+def flag_quick_check_question(
+    conn: sqlite3.Connection, user_id: int, document_id: int, topic_id: str, question_index: int, reason
+):
+    """A learner reported a question as wrong or unclear: hide it (indexes of the
+    others stay the same), record the report, and drop its answers so a bad question
+    never counts against their understanding. Returns the hidden question, or None."""
+    cards_row = conn.execute(
+        "SELECT quick_checks_json FROM document_cards WHERE document_id = ?", (document_id,)
+    ).fetchone()
+    quick_checks = json.loads(cards_row["quick_checks_json"]) if cards_row else {}
+    questions = quick_checks.get(topic_id)
+    if not questions or not (0 <= question_index < len(questions)) or questions[question_index].get("hidden"):
+        return None
+
+    question = questions[question_index]
+    question["hidden"] = True
+    conn.execute(
+        "UPDATE document_cards SET quick_checks_json = ? WHERE document_id = ?",
+        (json.dumps(quick_checks), document_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO quick_check_flags (user_id, document_id, topic_id, question_index, question_text, reason)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (user_id, document_id, topic_id, question_index, question["question"], reason),
+    )
+    for table in ("quiz_answers", "quick_check_attempts"):
+        conn.execute(
+            f"DELETE FROM {table} WHERE user_id = ? AND document_id = ? AND topic_id = ? AND question_index = ?",
+            (user_id, document_id, topic_id, question_index),
+        )
+    conn.commit()
+    return question
+
+
+def append_quick_check_questions(
+    conn: sqlite3.Connection, document_id: int, topic_id: str, new_questions: list, max_visible: int
+) -> int:
+    """Adds replacement questions after a report, skipping any the topic has already
+    had (including reported ones), up to `max_visible` shown questions. Appending —
+    never inserting — keeps every existing question's index stable. Returns how many
+    were added."""
+    cards_row = conn.execute(
+        "SELECT quick_checks_json FROM document_cards WHERE document_id = ?", (document_id,)
+    ).fetchone()
+    if not cards_row:
+        return 0
+    quick_checks = json.loads(cards_row["quick_checks_json"])
+    questions = quick_checks.get(topic_id) or []
+    seen = {q["question"].strip().lower() for q in questions}
+    visible = sum(1 for q in questions if not q.get("hidden"))
+
+    added = 0
+    for candidate in new_questions:
+        if visible >= max_visible:
+            break
+        key = candidate["question"].strip().lower()
+        if key in seen:
+            continue
+        questions.append(candidate)
+        seen.add(key)
+        visible += 1
+        added += 1
+
+    if added:
+        quick_checks[topic_id] = questions
+        conn.execute(
+            "UPDATE document_cards SET quick_checks_json = ? WHERE document_id = ?",
+            (json.dumps(quick_checks), document_id),
+        )
+        conn.commit()
+    return added
 
 
 # --- LLM layer (step 5) -----------------------------------------------------

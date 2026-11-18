@@ -29,7 +29,7 @@ const Header: React.FC = () => {
       <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
         {/* Brand */}
         <Link href="/" className="flex items-center gap-2.5 group">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500/20 to-blue-600/30 border border-blue-500/30 flex items-center justify-center text-sky-400 shadow-inner group-hover:border-blue-400/50 transition-colors">
+          <div className="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-sky-400 shadow-inner group-hover:border-blue-400/50 transition-colors">
             <HiSparkles className="w-4 h-4 text-sky-400" />
           </div>
           <span className="text-xl font-bold tracking-tight text-white">Ahaia</span>
@@ -69,7 +69,7 @@ const Header: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2 bg-surface border border-slate-700/80 rounded-full pl-2 pr-3 py-1">
-                <span className="w-6 h-6 rounded-full bg-gradient-to-tr from-blue-600 to-sky-600 flex items-center justify-center text-xs font-bold text-on-accent">
+                <span className="w-6 h-6 rounded-full bg-blue-600 flex items-center justify-center text-xs font-bold text-on-accent">
                   {user.email.charAt(0).toUpperCase()}
                 </span>
                 <span className="text-xs text-slate-300 max-w-[110px] truncate" title={user.email}>

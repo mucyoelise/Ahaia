@@ -144,9 +144,9 @@ module.exports = {
         ':root, [data-theme="dark"]': variablesFor('dark'),
         '[data-theme="light"]': variablesFor('light'),
       });
-      // Signature button fill. These stops keep white labels readable end to end.
+      // Signature button fill: solid violet, readable with white labels in both themes.
       addComponents({
-        '.bg-grape': { backgroundImage: `linear-gradient(to right, ${defaults.violet[600]}, ${defaults.pink[600]})` },
+        '.bg-grape': { backgroundColor: defaults.violet[600] },
       });
     }),
   ],

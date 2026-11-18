@@ -227,12 +227,18 @@ def test_quiz_answer_is_saved_and_survives_reload(client):
 
     response = _save_quiz_answer(client, token, document_id, selected_index=0)
     assert response.status_code == 200
-    assert response.get_json() == {"correct": True}
+    assert response.get_json() == {
+        "selected_index": 0,
+        "correct": True,
+        "correct_index": 0,
+        "explanation": "They produce energy.",
+    }
 
     # "Reload" is just fetching the document detail again — a fresh request,
     # no in-memory state carried over.
     detail = client.get(f"/api/documents/{document_id}", headers={"Authorization": f"Bearer {token}"}).get_json()
-    assert detail["quiz_answers"]["topic-1"] == [0]
+    assert detail["quiz_results"]["topic-1"]["0"]["selected_index"] == 0
+    assert detail["quiz_results"]["topic-1"]["0"]["correct"] is True
 
 
 def test_quiz_answer_reports_incorrect_without_trusting_the_client(client):
@@ -242,7 +248,8 @@ def test_quiz_answer_reports_incorrect_without_trusting_the_client(client):
 
     response = _save_quiz_answer(client, token, document_id, selected_index=1)  # "Store water" — wrong
     assert response.status_code == 200
-    assert response.get_json() == {"correct": False}
+    assert response.get_json()["correct"] is False
+    assert response.get_json()["correct_index"] == 0
 
 
 def test_quiz_answer_can_be_changed_and_keeps_latest(client):
@@ -252,10 +259,10 @@ def test_quiz_answer_can_be_changed_and_keeps_latest(client):
 
     _save_quiz_answer(client, token, document_id, selected_index=1)
     second = _save_quiz_answer(client, token, document_id, selected_index=0)
-    assert second.get_json() == {"correct": True}
+    assert second.get_json()["correct"] is True
 
     detail = client.get(f"/api/documents/{document_id}", headers={"Authorization": f"Bearer {token}"}).get_json()
-    assert detail["quiz_answers"]["topic-1"] == [0]
+    assert detail["quiz_results"]["topic-1"]["0"]["selected_index"] == 0
 
 
 def test_quiz_answer_for_nonexistent_question_is_rejected(client):
