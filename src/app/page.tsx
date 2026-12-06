@@ -433,7 +433,7 @@ export default function HomePage() {
   };
 
   return (
-    <div className="min-h-screen bg-canvas text-white flex flex-col relative overflow-x-hidden font-sans selection:bg-blue-600/30 selection:text-white">
+    <div className="min-h-screen bg-canvas text-white flex flex-col relative overflow-x-clip font-sans selection:bg-blue-600/30 selection:text-white">
       {/* Background Decorative Ambient Glows */}
       <div className="absolute -top-40 -left-40 w-[500px] h-[500px] bg-blue-600/10 rounded-full blur-[140px] pointer-events-none" />
       <div className="absolute top-1/3 -right-32 w-[600px] h-[600px] bg-indigo-600/10 rounded-full blur-[160px] pointer-events-none" />
@@ -450,33 +450,30 @@ export default function HomePage() {
 
       {/* Top Navbar */}
       <header className="sticky top-0 z-40 w-full backdrop-blur-xl bg-canvas/80 border-b border-slate-800/80">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between">
           {/* Logo & Brand */}
-          <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-sky-400 shadow-inner group-hover:border-blue-400/50 transition-colors">
-              <HiSparkles className="w-4 h-4 text-sky-400" />
+          <Link href="/" className="flex items-center gap-3 group">
+            <div className="w-11 h-11 rounded-2xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-sky-400 shadow-inner group-hover:border-blue-400/50 transition-colors">
+              <HiSparkles className="w-6 h-6 text-sky-400" />
             </div>
-            <span className="text-xl font-bold tracking-tight text-white">Ahaia</span>
-            <span className="text-[10px] font-semibold tracking-wider text-sky-300 bg-sky-950/60 border border-sky-500/30 px-2.5 py-0.5 rounded-full uppercase">
+            <span className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">Ahaia</span>
+            <span className="text-xs font-semibold tracking-wider text-sky-300 bg-sky-950/60 border border-sky-500/30 px-3 py-1 rounded-full uppercase">
               AI STEM
             </span>
           </Link>
 
           {/* Navigation Links */}
-          <nav className="hidden md:flex items-center gap-1 bg-panel/80 border border-slate-800 px-3 py-1.5 rounded-full text-xs font-medium">
-            <Link href="/" className="px-3 py-1.5 rounded-full bg-blue-600 text-on-accent font-semibold shadow-sm">
+          <nav className="hidden md:flex items-center gap-1 bg-panel/80 border border-slate-800 px-2 py-1.5 rounded-full text-sm font-medium">
+            <Link href="/" className="px-4 py-2 rounded-full bg-blue-600 text-on-accent font-semibold shadow-sm">
               Overview
             </Link>
-            <Link href="/quizzes" className="px-3 py-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
+            <Link href="/quizzes" className="px-4 py-2 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
               Quizzes
             </Link>
-            <Link href="/progress" className="px-3 py-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
+            <Link href="/progress" className="px-4 py-2 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
               Knowledge Map
             </Link>
-            <a href="#chunker-studio" className="px-3 py-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
-              Document Studio
-            </a>
-            <Link href="/library" className="px-3 py-1.5 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
+            <Link href="/library" className="px-4 py-2 rounded-full text-slate-300 hover:text-white hover:bg-slate-800/60 transition-colors">
               My Materials
             </Link>
           </nav>
@@ -487,22 +484,22 @@ export default function HomePage() {
             {user ? (
               <div className="flex items-center gap-3">
                 {/* Streak Badge */}
-                <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold">
+                <div className="hidden sm:flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-sm font-semibold">
                   <HiFire className="w-4 h-4 text-emerald-400" />
                   <span>Day 4 Streak</span>
                 </div>
 
                 {/* User avatar & dropdown */}
-                <div className="flex items-center gap-2 bg-surface border border-slate-700/80 rounded-full pl-2 pr-3 py-1">
-                  <span className="w-6 h-6 rounded-full bg-blue-600 flex items-center justify-center text-xs font-bold text-on-accent">
+                <div className="flex items-center gap-2 bg-surface border border-slate-700/80 rounded-full pl-1.5 pr-4 py-1.5">
+                  <span className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-sm font-bold text-on-accent">
                     {user.email.charAt(0).toUpperCase()}
                   </span>
-                  <span className="text-xs text-slate-300 max-w-[120px] truncate" title={user.email}>
+                  <span className="text-sm text-slate-300 max-w-[120px] truncate" title={user.email}>
                     {user.email.split('@')[0]}
                   </span>
                   <button
                     onClick={handleLogout}
-                    className="ml-1 text-[11px] text-slate-400 hover:text-red-400 transition-colors"
+                    className="ml-1 text-xs text-slate-400 hover:text-red-400 transition-colors"
                     title="Sign Out"
                   >
                     Logout
@@ -513,13 +510,13 @@ export default function HomePage() {
               <div className="flex items-center gap-2">
                 <Link
                   href="/login"
-                  className="px-3.5 py-1.5 text-xs text-slate-300 hover:text-white font-medium"
+                  className="px-4 py-2 text-sm text-slate-300 hover:text-white font-medium"
                 >
                   Sign In
                 </Link>
                 <Link
                   href="/register"
-                  className="px-4 py-1.5 rounded-full text-xs font-semibold bg-grape hover:brightness-110 text-on-accent transition-all shadow-md shadow-blue-600/20"
+                  className="px-5 py-2 rounded-full text-sm font-semibold bg-grape hover:brightness-110 text-on-accent transition-all shadow-md shadow-blue-600/20"
                 >
                   Get Started
                 </Link>
