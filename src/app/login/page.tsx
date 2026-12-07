@@ -9,8 +9,7 @@ import {
   HiSparkles, 
   HiEnvelope, 
   HiLockClosed, 
-  HiFire, 
-  HiOutlineCpuChip 
+  HiFire
 } from 'react-icons/hi2';
 import { FcGoogle } from 'react-icons/fc';
 import { FaGithub, FaApple } from 'react-icons/fa6';
@@ -20,10 +19,8 @@ import {
   FiArrowRight, 
   FiShield, 
   FiKey, 
-  FiPlay, 
-  FiPause, 
-  FiCheck, 
-  FiZap 
+  FiCheck,
+  FiExternalLink
 } from 'react-icons/fi';
 import { useAuthStore } from '../store/useAuthStore';
 
@@ -43,10 +40,6 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-
-  // Interactive reel card states
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [progress, setProgress] = useState(42);
 
   // Forgot password modal state
   const [showForgotPassword, setShowForgotPassword] = useState(false);
@@ -70,17 +63,6 @@ export default function LoginPage() {
       router.replace('/');
     }
   }, [hydrated, existingToken, router]);
-
-  // Simulate video playback progress in interactive demo
-  useEffect(() => {
-    let interval: NodeJS.Timeout;
-    if (isPlaying) {
-      interval = setInterval(() => {
-        setProgress((prev) => (prev >= 90 ? 0 : prev + 1));
-      }, 1000);
-    }
-    return () => clearInterval(interval);
-  }, [isPlaying]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -169,12 +151,12 @@ export default function LoginPage() {
 
       {/* Top Navigation Bar */}
       <header className="w-full max-w-7xl mx-auto px-6 py-6 flex items-center justify-between z-10">
-        <Link href="/" className="flex items-center gap-2.5 group">
-          <div className="w-9 h-9 rounded-xl bg-violet-500/20 border border-blue-500/30 flex items-center justify-center text-sky-400 shadow-inner group-hover:border-blue-400/50 transition-colors">
-            <HiSparkles className="w-5 h-5 text-sky-400" />
+        <Link href="/" className="flex items-center gap-3 group">
+          <div className="w-12 h-12 rounded-2xl bg-violet-500/20 border border-blue-500/30 flex items-center justify-center text-sky-400 shadow-inner group-hover:border-blue-400/50 transition-colors">
+            <HiSparkles className="w-7 h-7 text-sky-400" />
           </div>
-          <span className="text-xl font-bold tracking-tight text-white">Ahaia</span>
-          <span className="text-[10px] font-semibold tracking-wider text-sky-300 bg-sky-950/60 border border-sky-500/30 px-2.5 py-0.5 rounded-full uppercase">
+          <span className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">Ahaia</span>
+          <span className="text-xs font-semibold tracking-wider text-sky-300 bg-sky-950/60 border border-sky-500/30 px-3 py-1 rounded-full uppercase">
             AI STEM
           </span>
         </Link>
@@ -225,99 +207,37 @@ export default function LoginPage() {
             Synthesize deep tech, cognitive systems, and multidimensional mathematics through dynamic visual simulations.
           </p>
 
-          {/* Interactive Reel Mock Video Card */}
-          <div className="rounded-2xl bg-panel/90 border border-blue-900/40 p-4 shadow-2xl relative overflow-hidden backdrop-blur-md">
-            {/* Visual simulation screen */}
-            <div className="relative h-56 sm:h-64 rounded-xl overflow-hidden bg-surface border border-blue-500/10 flex flex-col justify-between p-4 group">
-              {/* Top Tags inside visual simulation */}
-              <div className="flex items-center justify-between z-10">
-                <span className="bg-slate-900/80 backdrop-blur-md border border-slate-700/60 text-slate-300 text-[11px] px-2.5 py-1 rounded-md font-mono">
-                  #QuantumTensor
-                </span>
-                <span className="bg-emerald-950/80 backdrop-blur-md border border-emerald-500/40 text-emerald-300 text-[11px] px-2 py-1 rounded-md font-semibold flex items-center gap-1">
-                  <FiArrowRight className="w-3 h-3 rotate-[-45deg]" /> 98% retention
-                </span>
-              </div>
-
-              {/* Animated Neural Network Simulation Graphics */}
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <svg className="w-full h-full opacity-60" viewBox="0 0 500 240">
-                  {/* Connected Synapse Lines */}
-                  <g stroke="rgb(var(--grape-400))" strokeOpacity="0.5" strokeWidth="1" strokeDasharray="3 3">
-                    <line x1="120" y1="80" x2="210" y2="120" />
-                    <line x1="140" y1="160" x2="210" y2="120" />
-                    <line x1="210" y1="120" x2="290" y2="100" />
-                    <line x1="210" y1="120" x2="280" y2="160" />
-                    <line x1="290" y1="100" x2="380" y2="70" />
-                    <line x1="280" y1="160" x2="370" y2="150" />
-                    <line x1="290" y1="100" x2="370" y2="150" />
-                    <line x1="180" y1="60" x2="290" y2="100" />
-                  </g>
-
-                  {/* Node Dots with Glowing Rings */}
-                  <circle cx="120" cy="80" r="4" fill="rgb(var(--pink-400))" />
-                  <circle cx="140" cy="160" r="5" fill="rgb(var(--grape-400))" />
-                  <circle cx="180" cy="60" r="3" fill="rgb(var(--grape-400))" />
-                  <circle cx="210" cy="120" r="6" fill="rgb(var(--pink-400))" className="animate-pulse" />
-                  <circle cx="290" cy="100" r="5" fill="rgb(var(--grape-400))" />
-                  <circle cx="280" cy="160" r="4" fill="rgb(var(--grape-400))" />
-                  <circle cx="380" cy="70" r="5" fill="rgb(var(--pink-400))" />
-                  <circle cx="370" cy="150" r="4" fill="rgb(var(--grape-400))" />
-                </svg>
-
-                {/* Subtle Neural Interface Label */}
-                <div className="absolute left-6 top-14 text-left">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
-                    <HiSparkles className="w-3.5 h-3.5 text-sky-400" />
-                    <span>Ahaia</span>
-                  </div>
-                  <div className="text-[9px] text-slate-500 font-mono tracking-tight mt-0.5">
-                    Ahaia | Neural Interface Access
-                  </div>
-                </div>
-              </div>
-
-              {/* Central Play / Pause Button */}
-              <div className="self-center z-10">
-                <button
-                  type="button"
-                  onClick={() => setIsPlaying(!isPlaying)}
-                  title={isPlaying ? "Pause stream" : "Play stream"}
-                  className="w-12 h-12 rounded-full bg-violet-600 hover:bg-violet-700 text-on-accent flex items-center justify-center shadow-lg shadow-blue-500/40 transition-all hover:scale-110 active:scale-95 focus:outline-none focus:ring-2 focus:ring-blue-400"
-                >
-                  {isPlaying ? (
-                    <FiPause className="w-5 h-5" />
-                  ) : (
-                    <FiPlay className="w-5 h-5 ml-0.5" />
-                  )}
-                </button>
-              </div>
-
-              {/* Bottom Video Progress Overlay */}
-              <div className="z-10 w-full space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
-                  <span>0:{progress < 10 ? `0${progress}` : progress} / 1:30</span>
-                  <span className="text-amber-400 font-semibold flex items-center gap-1 font-sans">
-                    <FiZap className="w-3.5 h-3.5 fill-amber-400" /> +25 XP
-                  </span>
-                </div>
-                {/* Progress bar track */}
-                <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                  <div 
-                    className="h-full bg-pink-500 transition-all duration-300 rounded-full"
-                    style={{ width: `${(progress / 90) * 100}%` }}
-                  />
-                </div>
-              </div>
+          {/* Platform Walkthrough Video */}
+          <div className="rounded-2xl bg-panel/90 border border-blue-900/40 p-3 sm:p-4 shadow-2xl relative overflow-hidden backdrop-blur-md">
+            <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-surface border border-blue-500/10">
+              <video
+                src="/Ahaia.mp4"
+                title="How Ahaia works"
+                className="absolute inset-0 w-full h-full object-contain bg-black"
+                controls
+                playsInline
+                preload="metadata"
+              >
+                Your browser can&apos;t play this video.
+              </video>
             </div>
 
-            {/* Reel Card Footer */}
             <div className="mt-3 flex items-center justify-between text-xs text-slate-400 px-1">
               <div className="flex items-center gap-2 text-slate-200 font-medium">
-                <HiOutlineCpuChip className="w-4 h-4 text-sky-400" />
-                <span>Module 4 • Spatial Manifolds</span>
+                <HiSparkles className="w-4 h-4 text-sky-400" />
+                <span>See how Ahaia works</span>
               </div>
-              <span className="text-slate-500 font-mono text-[11px]">Lesson 14</span>
+              <a
+                href="https://app.trupeer.ai/embed/EF5gtuoBE/doc?app=69f9261c487f9d6e7dbfc075"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Opens the written step-by-step guide in a new tab"
+                className="flex items-center gap-1 text-[11px] font-semibold text-sky-400 hover:text-sky-300 hover:underline underline-offset-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded"
+              >
+                <span>Read the step-by-step guide</span>
+                <FiExternalLink className="w-3 h-3" aria-hidden="true" />
+                <span className="sr-only">(opens in a new tab)</span>
+              </a>
             </div>
           </div>
 

@@ -34,9 +34,11 @@ const ThemeToggle: React.FC = () => {
       onClick={toggleTheme}
       aria-label={label}
       title={label}
-      className="w-9 h-9 shrink-0 rounded-full flex items-center justify-center border border-slate-700/80 bg-surface text-slate-300 hover:text-white hover:border-violet-400/60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+      // Inverted on purpose: `white` is the theme's strongest text colour and `canvas` its
+      // page background, so the button is light in dark mode and dark in light mode.
+      className="w-10 h-10 shrink-0 rounded-full flex items-center justify-center bg-white text-canvas shadow-md hover:bg-white/85 hover:scale-105 active:scale-95 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas focus-visible:ring-sky-400"
     >
-      {theme === 'dark' ? <HiOutlineSun className="w-4 h-4" /> : <HiOutlineMoon className="w-4 h-4" />}
+      {theme === 'dark' ? <HiOutlineSun className="w-5 h-5" /> : <HiOutlineMoon className="w-5 h-5" />}
     </button>
   );
 };

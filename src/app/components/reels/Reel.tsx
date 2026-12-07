@@ -26,6 +26,7 @@ import {
   BOTTOM_ACTIONS_HEIGHT,
   BOTTOM_ZONE_HEIGHT,
 } from '@/app/store/useReelStore';
+import QuickCheckRound from './QuickCheckRound';
 
 interface ReelProps {
   item: PlaybackItem;
@@ -71,20 +72,14 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
     toggleCardSaved,
     simplifiedMode,
     toggleSimplifiedMode,
-    quizAnswers,
-    answerQuizQuestion,
+    topics,
+    quizResults,
+    submitQuizAnswer,
+    reportQuizQuestion,
     jumpToCardByGroupId,
     aiAvailable,
   } = useReelStore();
   const shouldReduceMotion = useReducedMotion();
-
-  // Quick-check answers show immediately and are saved by the store's background
-  // queue (with retries), the same way as Got it / Confused / Save — including the
-  // Confused mark a wrong answer adds below — so "Quick checks: X of Y correct"
-  // survives a reload.
-  const handleAnswerQuiz = (topicId: string, questionIndex: number, selectedIndex: number) => {
-    answerQuizQuestion(topicId, questionIndex, selectedIndex);
-  };
 
   const card = item.kind === 'card' ? item.card : null;
   const enhanced = card?.enhanced || null;
@@ -208,7 +203,9 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
   const effectiveDurationSeconds = card ? Math.min(60, Math.max(5, Math.round((wordsShown / 200) * 60))) : durationSeconds;
 
   useEffect(() => {
-    if (!isActive || !isPlaying || !autoscroll) return;
+    // Quick-check screens wait for the learner (Continue / Skip); a timer here used
+    // to move on after a few seconds, before anyone could answer.
+    if (!isActive || !isPlaying || !autoscroll || item.kind === 'quiz_check') return;
 
     const interval = 100;
     const totalSteps = effectiveDurationSeconds * 10;
@@ -227,7 +224,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
     }, interval);
 
     return () => clearInterval(timer);
-  }, [isActive, isPlaying, autoscroll, effectiveDurationSeconds, item.id, isLast, nextItem, finish]);
+  }, [isActive, isPlaying, autoscroll, effectiveDurationSeconds, item.id, item.kind, isLast, nextItem, finish]);
 
   const textVariants = {
     hidden: { opacity: 0, y: shouldReduceMotion ? 0 : 16 },
@@ -269,16 +266,21 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             </p>
           </motion.div>
         ) : item.kind === 'quiz_check' ? (
-          <QuizCheckCard
+          <QuickCheckRound
             key={item.id}
+            mode={item.mode}
             topic={item.topic}
-            color={color}
-            answers={quizAnswers[item.topic.id] || []}
-            onAnswer={(questionIndex, selectedIndex) => handleAnswerQuiz(item.topic.id, questionIndex, selectedIndex)}
-            onReviewCard={(gid) => jumpToCardByGroupId(gid)}
-            onMarkConfused={(gid) => setCardStatus(gid, 'confused')}
+            topicIndex={item.topicIndex}
+            topics={topics}
+            quizResults={quizResults}
             contentTop={CONTENT_TOP}
             contentBottom={CONTENT_BOTTOM}
+            isLast={isLast}
+            onSubmit={submitQuizAnswer}
+            onReport={reportQuizQuestion}
+            onReviewCard={(gid) => jumpToCardByGroupId(gid)}
+            onMarkConfused={(gid) => setCardStatus(gid, 'confused')}
+            onContinue={() => (isLast ? finish() : nextItem())}
           />
         ) : (
           <motion.div
@@ -597,112 +599,6 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
         </div>
       )}
     </div>
-  );
-};
-
-interface QuizCheckCardProps {
-  topic: { id: string; title: string; quick_check?: { question: string; options: string[]; correct_index: number; explanation: string; group_id: string | null }[] | null };
-  color: { text: string; bg: string; border: string };
-  answers: (number | null)[];
-  onAnswer: (questionIndex: number, selectedIndex: number) => void;
-  onReviewCard: (groupId: string) => void;
-  onMarkConfused: (groupId: string) => void;
-  contentTop: number;
-  contentBottom: number;
-}
-
-const QuizCheckCard: React.FC<QuizCheckCardProps> = ({
-  topic,
-  color,
-  answers,
-  onAnswer,
-  onReviewCard,
-  onMarkConfused,
-  contentTop,
-  contentBottom,
-}) => {
-  const questions = topic.quick_check || [];
-
-  return (
-    <motion.div
-      className="absolute inset-x-0 px-6 overflow-y-auto"
-      style={{ top: contentTop, bottom: contentBottom }}
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-    >
-      <div
-        className={`inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded-full border mb-3 ${color.text} ${color.bg} ${color.border}`}
-      >
-        Quick check
-      </div>
-      <h2 className="text-xl font-bold text-white mb-1">{topic.title}</h2>
-      <p className="text-xs text-white/50 mb-4">Answer from memory — you can skip any question.</p>
-
-      <div className="space-y-5 pb-6">
-        {questions.map((question, qIndex) => {
-          const selected = answers[qIndex];
-          const isAnswered = selected !== null && selected !== undefined;
-          const isCorrect = isAnswered && selected === question.correct_index;
-
-          return (
-            <div key={qIndex} className="rounded-xl border border-white/10 bg-white/5 p-3.5">
-              <p className="text-sm font-semibold text-white mb-2.5 [overflow-wrap:anywhere]">
-                {qIndex + 1}. {question.question}
-              </p>
-              <div className="space-y-1.5">
-                {question.options.map((option, oIndex) => {
-                  const isSelected = selected === oIndex;
-                  const isRightAnswer = oIndex === question.correct_index;
-                  let classes = 'border-white/10 bg-white/5 text-white/80 hover:bg-white/10';
-                  if (isAnswered && isRightAnswer) classes = 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200';
-                  else if (isAnswered && isSelected) classes = 'border-red-500/50 bg-red-500/15 text-red-200';
-
-                  return (
-                    <button
-                      key={oIndex}
-                      type="button"
-                      disabled={isAnswered}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onAnswer(qIndex, oIndex);
-                        if (oIndex !== question.correct_index && question.group_id) {
-                          onMarkConfused(question.group_id);
-                        }
-                      }}
-                      className={`w-full text-left text-xs px-3 py-2.5 rounded-lg border transition-colors min-h-[44px] ${classes}`}
-                    >
-                      {option}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {isAnswered && (
-                <div className="mt-2.5 pt-2.5 border-t border-white/10">
-                  <p className={`text-xs font-semibold mb-1 ${isCorrect ? 'text-emerald-300' : 'text-amber-300'}`}>
-                    {isCorrect ? 'Correct! Nice work.' : 'Not quite.'}
-                  </p>
-                  <p className="text-xs text-white/60 [overflow-wrap:anywhere]">{question.explanation}</p>
-                  {!isCorrect && question.group_id && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onReviewCard(question.group_id as string);
-                      }}
-                      className="mt-2 text-xs font-semibold text-sky-400 hover:text-sky-300 underline underline-offset-2"
-                    >
-                      Review this card
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </motion.div>
   );
 };
 

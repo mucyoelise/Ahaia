@@ -175,3 +175,34 @@ def request_explain_simpler(db_path: str, document_id: int, group_id: str, level
         return result, None
     finally:
         conn.close()
+
+
+def regenerate_quick_check(db_path: str, document_id: int, topic_id: str, provider=None) -> bool:
+    """After a learner reports a quick-check question, ask the AI for this topic
+    again in the background and keep only new questions as replacements. Returns
+    False (and does nothing) when no AI provider is configured."""
+    provider = provider or get_provider()
+    if provider is None:
+        return False
+    threading.Thread(
+        target=_run_regeneration, args=(db_path, document_id, topic_id, provider), daemon=True
+    ).start()
+    return True
+
+
+def _run_regeneration(db_path: str, document_id: int, topic_id: str, provider) -> None:
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        topics = docstore.load_raw_topics(conn, document_id) or []
+        topic = next((t for t in topics if t.get("id") == topic_id), None)
+        if topic is None:
+            return
+        result = service.enhance_topic(provider, topic)
+        docstore.append_quick_check_questions(
+            conn, document_id, topic_id, result.get("quick_check") or [], service.MAX_QUICK_CHECK_QUESTIONS
+        )
+    except Exception:
+        pass  # a replacement is a nice-to-have; the reported question is already hidden
+    finally:
+        conn.close()

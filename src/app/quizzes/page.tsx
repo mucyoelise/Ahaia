@@ -79,6 +79,13 @@ export default function QuizzesPage() {
     if (questions.length > 0 && !stats) setQuestionStartedAt(Date.now());
   }, [currentQuestionIndex, questions.length, stats]);
   
+  // /quizzes?topic=<id> (the "Practice" link on a dashboard topic card) opens that topic directly.
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get('topic');
+    const id = raw ? Number(raw) : NaN;
+    if (Number.isInteger(id)) setSelectedTopic(id);
+  }, []);
+
   // Fetch topics on component mount
   useEffect(() => {
     const fetchTopics = async () => {
@@ -200,7 +207,7 @@ export default function QuizzesPage() {
           {!quizInProgress && (
             <div className="flex flex-col sm:flex-row items-center justify-between mb-8">
               <div className="text-center sm:text-left mb-4 sm:mb-0">
-                <h1 className="text-3xl sm:text-4xl font-bold mb-2 bg-gradient-to-r from-violet-400 to-sky-400 text-transparent bg-clip-text">
+                <h1 className="text-3xl sm:text-4xl font-bold mb-2 text-white">
                   Interactive Quizzes
                 </h1>
                 <p className="text-gray-400 max-w-lg">

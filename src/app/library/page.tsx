@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { FiBookOpen, FiTrash2, FiEdit2, FiPlay, FiRotateCcw, FiEye, FiCpu } from 'react-icons/fi';
+import { FiBookOpen, FiTrash2, FiEdit2, FiPlay, FiRotateCcw, FiEye, FiCpu, FiTag, FiX } from 'react-icons/fi';
 import Header from '../components/ui/Header';
 import Navigation from '../components/ui/Navigation';
 import { useAuthStore } from '../store/useAuthStore';
 import { useReelStore, SavedDocumentDetail, flushPendingSync, discardPendingSync } from '../store/useReelStore';
 import ProgressSyncNotice from '../components/ui/ProgressSyncNotice';
+import TopicPicker, { TopicRef } from '../components/topics/TopicPicker';
+import ManageTopicsDrawer from '../components/topics/ManageTopicsDrawer';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -20,6 +22,8 @@ interface DocumentSummary {
   created_at: string;
   last_studied_at: string | null;
   card_count: number;
+  topic_id: number | null;
+  topic_name: string | null;
   understood_count: number;
   confused_count: number;
   saved_count: number;
@@ -41,6 +45,17 @@ export default function LibraryPage() {
   const [aiAvailable, setAiAvailable] = useState(false);
   const [aiConsent, setAiConsent] = useState<'accepted' | 'declined' | null>(null);
   const [resetTarget, setResetTarget] = useState<DocumentSummary | null>(null);
+  const [topicEditingId, setTopicEditingId] = useState<number | null>(null);
+  const [manageTopicsOpen, setManageTopicsOpen] = useState(false);
+  const [topicsRefreshKey, setTopicsRefreshKey] = useState(0);
+  // ?topic=<id> (linked from a dashboard topic card) narrows the list to that topic.
+  const [topicFilter, setTopicFilter] = useState<number | null>(null);
+
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get('topic');
+    const id = raw ? Number(raw) : NaN;
+    if (Number.isInteger(id)) setTopicFilter(id);
+  }, []);
   const resetCancelRef = useRef<HTMLButtonElement>(null);
 
   const fetchDocuments = useCallback(async () => {
@@ -175,6 +190,27 @@ export default function LibraryPage() {
     fetchDocuments();
   };
 
+  const changeTopic = async (id: number, topic: TopicRef | null) => {
+    setTopicEditingId(null);
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, topic_id: topic?.id ?? null, topic_name: topic?.name ?? null } : d))
+    );
+    await fetch(`${API_URL}/api/documents/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ topic_id: topic?.id ?? null }),
+    }).catch(() => {});
+    fetchDocuments();
+  };
+
+  const visibleDocuments = topicFilter === null ? documents : documents.filter((d) => d.topic_id === topicFilter);
+  const filterName = documents.find((d) => d.topic_id === topicFilter)?.topic_name;
+
+  const clearTopicFilter = () => {
+    setTopicFilter(null);
+    router.replace('/library');
+  };
+
   const handleDelete = async (id: number, title: string) => {
     if (!window.confirm(`Delete "${title}"? This also removes all its progress. This can't be undone.`)) {
       return;
@@ -244,7 +280,24 @@ export default function LibraryPage() {
             </div>
           ) : (
             <div className="space-y-4">
-              {documents.map((doc) => {
+              {topicFilter !== null && (
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <span>
+                    Showing materials in <span className="font-semibold text-white">{filterName ?? 'this topic'}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearTopicFilter}
+                    className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/15 text-slate-200"
+                  >
+                    <FiX className="w-3 h-3" /> Show all
+                  </button>
+                </div>
+              )}
+              {visibleDocuments.length === 0 && (
+                <p className="text-sm text-slate-400 py-6 text-center">No materials are filed under this topic yet.</p>
+              )}
+              {visibleDocuments.map((doc) => {
                 const percent = doc.card_count > 0 ? Math.round((doc.understood_count / doc.card_count) * 100) : 0;
                 const hasReviewItems = doc.confused_count > 0 || doc.saved_count > 0;
                 return (
@@ -278,6 +331,32 @@ export default function LibraryPage() {
                           Added {new Date(doc.created_at).toLocaleDateString()}
                           {doc.last_studied_at && ` · Last studied ${new Date(doc.last_studied_at).toLocaleDateString()}`}
                         </p>
+                        <div className="mt-2 max-w-xs">
+                          {topicEditingId === doc.id && token ? (
+                            <TopicPicker
+                              token={token}
+                              value={doc.topic_id ? { id: doc.topic_id, name: doc.topic_name ?? '' } : null}
+                              onChange={(topic) => changeTopic(doc.id, topic)}
+                              onAddNew={() => setManageTopicsOpen(true)}
+                              refreshKey={topicsRefreshKey}
+                              placeholder="Choose a topic"
+                              label={`Topic for ${doc.title}`}
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setTopicEditingId(doc.id)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                                doc.topic_name
+                                  ? 'border-sky-500/30 bg-sky-500/10 text-sky-300 hover:border-sky-400'
+                                  : 'border-dashed border-slate-700 text-slate-400 hover:text-white hover:border-slate-500'
+                              }`}
+                            >
+                              <FiTag className="w-3 h-3" />
+                              {doc.topic_name ?? 'Add to a topic'}
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
@@ -362,6 +441,14 @@ export default function LibraryPage() {
       <Navigation />
       <ProgressSyncNotice />
 
+      {manageTopicsOpen && token && (
+        <ManageTopicsDrawer
+          token={token}
+          onClose={() => setManageTopicsOpen(false)}
+          onChanged={() => setTopicsRefreshKey((k) => k + 1)}
+        />
+      )}
+
       {resetTarget && (
         <div
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 px-4"
@@ -387,7 +474,7 @@ export default function LibraryPage() {
               {resetTarget.title}
             </p>
             <p id="reset-progress-description" className="text-sm text-slate-300 leading-relaxed">
-              This clears your Got it, Confused and Saved marks for this material. This can&apos;t be undone.
+              This clears your Got it, Confused and Saved marks and your quick-check answers for this material, including what they added to your topic&apos;s understanding. This can&apos;t be undone.
             </p>
             <div className="flex justify-end gap-2 mt-5">
               <button
