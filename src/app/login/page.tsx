@@ -186,11 +186,11 @@ export default function LoginPage() {
       <main className="max-w-7xl mx-auto w-full px-6 py-4 md:py-8 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center flex-1 z-10">
         {/* Left Column: Platform Showcase & Micro-Learning Demo */}
         <div className="lg:col-span-7 flex flex-col space-y-6">
-          {/* Active Session Badge */}
+          {/* Tagline Badge */}
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/40 border border-emerald-500/30 text-emerald-300 text-xs font-semibold tracking-wide">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              ACTIVE SESSION: Neural Networks &amp; Latent Space
+              STUDY CARDS FROM YOUR OWN LECTURES
             </div>
           </div>
 

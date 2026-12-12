@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { HiSparkles, HiFire } from 'react-icons/hi2';
 import { useAuthStore } from '../../store/useAuthStore';
+import { firstNameFromEmail } from '../../lib/displayName';
 import ThemeToggle from './ThemeToggle';
 
 const Header: React.FC = () => {
@@ -73,7 +74,7 @@ const Header: React.FC = () => {
                   {user.email.charAt(0).toUpperCase()}
                 </span>
                 <span className="text-sm text-slate-300 max-w-[110px] truncate" title={user.email}>
-                  {user.email.split('@')[0]}
+                  {firstNameFromEmail(user.email)}
                 </span>
                 <button
                   type="button"

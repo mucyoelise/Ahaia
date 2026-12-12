@@ -215,7 +215,8 @@ Flask backend (single process)
 - End screen: "Review session complete" with "Quick checks: X of Y correct".
 
 ### 5.4 Quick checks (inside the player)
-- After each topic: up to 3 multiple-choice questions written by the AI from that topic.
+- After each topic: multiple-choice questions written by the AI from that topic. A document
+  gets about one per 4 cards (at least 4, at most 15), each confirmed by a second AI check.
 - **Graded on the server**: the browser doesn't receive the correct answer before the
   student answers, so students can't cheat by inspecting the page.
 - Wrong answer: "Not quite. Have another go?"
@@ -231,8 +232,8 @@ Flask backend (single process)
 - Time spent on each question is recorded.
 - **Create Quiz**: add questions with a topic, 4 options, the correct answer,
   explanations, a lecture reference and an image (upload or URL).
-- Demo questions come from `backend/seed_data.json` (topics such as Neural Networks &
-  Latent Space, Quantum Tensor Systems, Spatial Manifolds & Topology, Cognitive Computing).
+- Only topics the student is actively pursuing are offered. Questions come from the
+  student's own uploads (written by the AI) and the Create Quiz page; there is no demo content.
 
 ### 5.6 Knowledge Map (`/progress`)
 - "See what you know and what to practice next."
@@ -390,10 +391,9 @@ individual cards. Progress, which does need per-row queries, is stored in real t
   credentials ("OAuth simulated").
 - **"Forgot password" isn't real:** it shows a confirmation, but no email is sent.
 - **The "Recent Activity" list shows only Quizzes-page answers,** not quick-check answers.
-- **Quiz bank content is demo data** (seeded science topics), not real course content.
 - **AI job status is kept only in memory:** a server restart resets an "in progress"
   status, but finished topics are kept.
-- **Single Flask process, SQLite, open CORS, and a public `/stats` endpoint:** fine for
+- **Single Flask process, SQLite, and open CORS:** fine for
   a prototype, not production-ready.
 - **The source check can't catch subtly wrong facts,** only off-topic or invented content.
 - **Old .ppt/.doc files need LibreOffice installed;** otherwise the student must re-save them.

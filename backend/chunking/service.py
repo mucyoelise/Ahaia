@@ -3,6 +3,8 @@ from extraction.errors import ExtractionError
 
 from .blocks import card_word_count, dedupe_card_content, derive_fallback_title, detect_subheadings
 from .documents import chunk_document_blocks
+from .ids import IdAllocator
+from .packing import drop_identical_neighbours, renumber_parts
 from .pagination import paginate_card
 from .slides import chunk_slides
 from .text_utils import estimate_read_seconds, is_readable_text
@@ -59,10 +61,10 @@ def _is_readable(blocks: list) -> bool:
 
 def _finalize_topics(raw_topics: list) -> list:
     topics_out = []
-    card_counter = 0
+    ids = IdAllocator()
 
     for topic_index, raw_topic in enumerate(raw_topics, start=1):
-        topic_id = f"topic-{topic_index}"
+        topic_id = ids.topic_id(raw_topic["title"])
         cards_out = []
         order = 0
 
@@ -80,20 +82,20 @@ def _finalize_topics(raw_topics: list) -> list:
 
             parts = paginate_card(content)
             total_parts = len(parts)
-            group_id = f"card-group-{card_counter + 1}"
+            notes = [{"type": "notes", "text": raw_card["notes"]}] if raw_card.get("notes") else []
+            group_id = ids.card_id(title, title_source, content + notes)
 
             for part_index, part_content in enumerate(parts, start=1):
-                card_counter += 1
                 order += 1
 
                 full_content = list(part_content)
-                if part_index == total_parts and raw_card.get("notes"):
-                    full_content = full_content + [{"type": "notes", "text": raw_card["notes"]}]
+                if part_index == total_parts:
+                    full_content = full_content + notes
 
                 word_count = card_word_count(part_content)
                 cards_out.append(
                     {
-                        "id": f"card-{card_counter}",
+                        "id": f"{group_id}-p{part_index}",
                         "topic_id": topic_id,
                         "title": title,
                         "order": order,
@@ -108,6 +110,8 @@ def _finalize_topics(raw_topics: list) -> list:
                     }
                 )
 
+        # Safety net: never two consecutive cards with the same body text.
+        cards_out = renumber_parts(drop_identical_neighbours(cards_out))
         topics_out.append(
             {"id": topic_id, "title": raw_topic["title"], "order": topic_index, "cards": cards_out}
         )

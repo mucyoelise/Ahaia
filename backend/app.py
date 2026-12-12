@@ -2,7 +2,6 @@ from flask import Flask, request, jsonify
 from flask_cors import CORS
 from dotenv import load_dotenv
 import sqlite3
-import random
 import os
 import threading
 import time
@@ -18,8 +17,12 @@ from extraction import extract_document, ExtractionError, MAX_UPLOAD_BYTES
 from chunking import chunk_extracted, chunk_pasted_text
 import documents_store as docstore
 import learner_topics
+import quiz_bank
+import rechunk
+from chunking.ids import has_stable_ids
+from chunking.merging import merge_plan
 from llm.jobs import regenerate_quick_check
-from llm import get_provider, start_enhancement_job, get_job_status, request_explain_simpler, explain_simpler_for_text
+from llm import get_provider, start_enhancement_job, start_enhancement_jobs, get_job_status, request_explain_simpler, explain_simpler_for_text
 
 MASTERY_DECAY = 0.8
 MASTERY_IMPROVING_THRESHOLD = 0.5
@@ -132,6 +135,7 @@ def init_db():
     # Additive only — never touches the tables/data above (see documents_store.py).
     docstore.init_documents_tables(conn)
     learner_topics.init_learner_topic_tables(conn, docstore._ensure_column)
+    quiz_bank.init_quiz_bank(conn, docstore._ensure_column)
 
     conn.close()
 
@@ -174,10 +178,12 @@ def compute_mastery(user_id):
     rows = conn.execute(
         """
         SELECT 'quiz' AS source, a.id AS row_id, a.is_correct AS is_correct,
-               a.created_at AS created_at, q.topic_id AS topic_id
+               a.created_at AS created_at, COALESCE(q.topic_id, a.kept_topic_id) AS topic_id
         FROM attempts a
-        JOIN questions q ON a.question_id = q.id
+        LEFT JOIN questions q ON a.question_id = q.id
         WHERE a.user_id = ?
+          -- Left out: answers about a removed topic, or about material that isn't filed.
+          AND (q.topic_id IS NOT NULL OR a.kept_topic_id IS NOT NULL OR (q.id IS NOT NULL AND q.document_id IS NULL))
         UNION ALL
         SELECT 'quick_check' AS source, qa.id, qa.is_correct, qa.created_at, d.topic_id
         FROM quick_check_attempts qa
@@ -446,44 +452,19 @@ def add_topic(user):
 
 
 # Routes for questions
+def _topic_filter():
+    """The optional ?topic_id=. An unusable value matches no topic, never all of them."""
+    raw = request.args.get("topic_id")
+    if not raw:
+        return None
+    return int(raw) if raw.isdecimal() else -1
+
+
 @app.route("/questions", methods=["GET"])
-def get_questions():
-    topic_id = request.args.get("topic_id")
-
+@require_user
+def get_questions(user):
     conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    c = conn.cursor()
-
-    if topic_id:
-        c.execute(
-            """
-        SELECT q.*, t.name as topic_name
-        FROM questions q
-        LEFT JOIN topics t ON q.topic_id = t.id
-        WHERE q.topic_id = ?
-        """,
-            (topic_id,),
-        )
-    else:
-        c.execute(
-            """
-        SELECT q.*, t.name as topic_name
-        FROM questions q
-        LEFT JOIN topics t ON q.topic_id = t.id
-        """
-        )
-
-    questions = []
-    for row in c.fetchall():
-        question = dict(row)
-
-        # Get options for this question
-        c.execute("SELECT * FROM options WHERE question_id = ?", (question["id"],))
-        options = [dict(option) for option in c.fetchall()]
-        question["options"] = options
-
-        questions.append(question)
-
+    questions = quiz_bank.list_questions(conn, user["id"], _topic_filter())
     conn.close()
     return jsonify(questions)
 
@@ -494,6 +475,11 @@ def add_question(user):
     question_data = request.json
 
     conn = sqlite3.connect(DB_PATH)
+    # Questions are only ever offered by topic, so one without a topic would be lost.
+    topic_id = question_data.get("topic_id")
+    if not _is_int(topic_id) or not learner_topics.topic_exists(conn, topic_id):
+        conn.close()
+        return jsonify({"error": "Choose a topic for this question."}), 400
     c = conn.cursor()
 
     try:
@@ -505,7 +491,7 @@ def add_question(user):
         """,
             (
                 question_data["text"],
-                question_data.get("topic_id"),
+                topic_id,
                 question_data.get("image_path"),
                 question_data.get("lecture_reference"),
             ),
@@ -542,47 +528,46 @@ def add_question(user):
         return jsonify({"error": str(e)}), 400
 
 
-@app.route("/quiz/random", methods=["GET"])
-def get_random_quiz():
-    count = request.args.get("count", default=10, type=int)
-    topic_id = request.args.get("topic_id")
-
+@app.route("/quiz/topics", methods=["GET"])
+@require_user
+def get_quiz_topics(user):
+    """What the Quizzes page offers: the topics this learner is pursuing, in their own
+    order (pinned first), with how many questions each has for them."""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    c = conn.cursor()
-
-    if topic_id:
-        c.execute(
-            """
-        SELECT q.*, t.name as topic_name
-        FROM questions q
-        LEFT JOIN topics t ON q.topic_id = t.id
-        WHERE q.topic_id = ?
-        """,
-            (topic_id,),
-        )
-    else:
-        c.execute(
-            """
-        SELECT q.*, t.name as topic_name
-        FROM questions q
-        LEFT JOIN topics t ON q.topic_id = t.id
-        """
-        )
-
-    all_questions = [dict(row) for row in c.fetchall()]
-
-    # Randomly select questions up to the requested count
-    selected_questions = random.sample(all_questions, min(count, len(all_questions)))
-
-    # Get options for each selected question
-    for question in selected_questions:
-        c.execute("SELECT * FROM options WHERE question_id = ?", (question["id"],))
-        options = [dict(option) for option in c.fetchall()]
-        question["options"] = options
-
+    counts = quiz_bank.count_by_topic(conn, user["id"])
+    topics = [
+        {
+            "topic_id": topic["topic_id"],
+            "name": topic["name"],
+            "pinned": topic["pinned"],
+            "document_count": topic["document_count"],
+            "question_count": counts.get(topic["topic_id"], 0),
+        }
+        for topic in learner_topics.list_pursued_topics(conn, user["id"], {}, "active")
+    ]
+    consent = docstore.get_user_settings(conn, user["id"])["ai_consent"]
+    preparing = any(
+        get_job_status(document_id)["status"] in ("running", "rate_limited")
+        for document_id in docstore.list_filed_documents(conn, user["id"])
+    )
     conn.close()
-    return jsonify(selected_questions)
+    return jsonify({
+        "topics": topics,
+        "ai_available": get_provider() is not None,
+        "ai_consent": consent,
+        "preparing": preparing,
+    })
+
+
+@app.route("/quiz/random", methods=["GET"])
+@require_user
+def get_random_quiz(user):
+    count = min(max(request.args.get("count", default=10, type=int), 1), 50)
+    conn = sqlite3.connect(DB_PATH)
+    questions = quiz_bank.random_quiz(conn, user["id"], count, _topic_filter())
+    conn.close()
+    return jsonify(questions)
 
 
 @app.route("/attempts", methods=["POST"])
@@ -597,6 +582,9 @@ def add_attempt(user):
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    if not quiz_bank.can_answer(conn, user["id"], question_id):
+        conn.close()
+        return jsonify({"error": "Question not found"}), 404
     option = conn.execute(
         "SELECT id, is_correct, explanation FROM options WHERE id = ? AND question_id = ?",
         (selected_option_id, question_id),
@@ -622,7 +610,9 @@ def add_attempt(user):
 
 
 @app.route("/stats", methods=["GET"])
-def get_stats():
+@require_user
+def get_stats(user):
+    """This learner's results per question (question texts can come from private uploads)."""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     c = conn.cursor()
@@ -637,8 +627,10 @@ def get_stats():
     FROM attempts a
     JOIN questions q ON a.question_id = q.id
     LEFT JOIN topics t ON q.topic_id = t.id
+    WHERE a.user_id = ?
     GROUP BY a.question_id, q.text, t.name
-    """
+    """,
+        (user["id"],),
     )
 
     stats = [dict(row) for row in c.fetchall()]
@@ -658,68 +650,21 @@ def get_stats():
 @app.route("/attempts/me", methods=["GET"])
 @require_user
 def get_my_attempts(user):
-    topic_id = request.args.get("topic_id")
     conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    sql = """
-    SELECT a.*, q.text as question_text, t.name as topic_name,
-           o.text as selected_option_text
-    FROM attempts a
-    JOIN questions q ON a.question_id = q.id
-    LEFT JOIN topics t ON q.topic_id = t.id
-    LEFT JOIN options o ON a.selected_option_id = o.id
-    WHERE a.user_id = ?
-    """
-    params = [user["id"]]
-    if topic_id:
-        sql += " AND q.topic_id = ?"
-        params.append(topic_id)
-    sql += " ORDER BY a.created_at DESC, a.id DESC"
-    attempts = [dict(row) for row in conn.execute(sql, params).fetchall()]
+    attempts = quiz_bank.list_attempts(conn, user["id"], _topic_filter())
     conn.close()
     return jsonify(attempts)
 
 
 @app.route("/search", methods=["GET"])
-def search_questions():
+@require_user
+def search_questions(user):
     query = request.args.get("q", "")
-    topic_id = request.args.get("topic_id")
-
     if not query:
         return jsonify({"error": "Search query is required"}), 400
 
     conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    c = conn.cursor()
-
-    # Prepare the SQL query with search parameters
-    sql_query = """
-    SELECT q.*, t.name as topic_name
-    FROM questions q
-    LEFT JOIN topics t ON q.topic_id = t.id
-    WHERE q.text LIKE ?
-    """
-    params = [f"%{query}%"]
-
-    # Add topic filter if provided
-    if topic_id:
-        sql_query += " AND q.topic_id = ?"
-        params.append(topic_id)
-
-    c.execute(sql_query, params)
-
-    # Process results
-    questions = []
-    for row in c.fetchall():
-        question = dict(row)
-
-        # Get options for this question
-        c.execute("SELECT * FROM options WHERE question_id = ?", (question["id"],))
-        options = [dict(option) for option in c.fetchall()]
-        question["options"] = options
-
-        questions.append(question)
-
+    questions = quiz_bank.list_questions(conn, user["id"], _topic_filter(), search=query)
     conn.close()
     return jsonify({"count": len(questions), "results": questions})
 
@@ -781,6 +726,8 @@ def chunk_document_route():
     # Computed from the raw bytes while they're briefly in memory, then discarded —
     # the file/text itself is never written anywhere (see documents_store.py).
     result["content_hash"] = docstore.compute_content_hash(raw)
+    for topic in result["topics"]:
+        topic["card_merges"] = merge_plan(topic)
     return jsonify(result), 201
 
 
@@ -800,6 +747,33 @@ def _resolve_document_topic(conn, user_id, payload):
         return None, _document_error_response("invalid_topic", "That topic doesn't exist.", 400)
     learner_topics.pursue_topic(conn, user_id, topic_id)
     return topic_id, None
+
+
+def _has_ai_consent(conn, user_id):
+    return docstore.get_user_settings(conn, user_id)["ai_consent"] == "accepted"
+
+
+def _payload_topics(payload):
+    """The cards to store. Which ones are shown together ("card_merges") is worked out
+    on every read, so it is not saved with them."""
+    topics = payload.get("topics")
+    if not isinstance(topics, list):
+        return topics
+    return [{k: v for k, v in t.items() if k != "card_merges"} if isinstance(t, dict) else t for t in topics]
+
+
+def _refresh_saved_cards(conn, document_id, payload):
+    """Same file uploaded again: its saved copy takes the newly chunked cards, keeping
+    the progress of every card whose content is unchanged (see rechunk.py). If that
+    fails the saved copy simply stays as it is."""
+    topics = _payload_topics(payload)
+    try:
+        if not isinstance(topics, list) or not has_stable_ids(topics):
+            return
+        if docstore.load_raw_topics(conn, document_id) != topics:
+            rechunk.replace_cards(conn, document_id, topics, payload.get("warnings") or [])
+    except Exception:
+        app.logger.exception("Could not refresh the cards of document %s", document_id)
 
 
 @app.route("/api/documents", methods=["GET"])
@@ -834,6 +808,7 @@ def save_document(user):
         # copy they already have, rather than silently dropping their choice.
         if "topic_id" in payload:
             learner_topics.set_document_topic(conn, user["id"], existing_id, topic_id)
+        _refresh_saved_cards(conn, existing_id, payload)
         detail = docstore.get_document_detail(conn, user["id"], existing_id)
         conn.close()
         return jsonify({"duplicate": True, "document": detail}), 200
@@ -841,7 +816,7 @@ def save_document(user):
     title = (payload.get("title") or "Untitled document").strip() or "Untitled document"
     source_type = payload.get("source_type") or "txt"
     layout = payload.get("layout") or "document"
-    topics = payload.get("topics") or []
+    topics = _payload_topics(payload) or []
     warnings = payload.get("warnings") or []
 
     document_id = docstore.create_document(
@@ -873,6 +848,7 @@ def rename_my_document(user, document_id):
         return _document_error_response("nothing_to_update", "Send a title or a topic_id.", 400)
 
     conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
     if not docstore.is_document_owner(conn, user["id"], document_id):
         conn.close()
         return _document_error_response("not_found", "Document not found.", 404)
@@ -884,14 +860,18 @@ def rename_my_document(user, document_id):
             return _document_error_response("invalid_title", "Title cannot be empty.", 400)
         docstore.rename_document(conn, user["id"], document_id, title)
 
+    prepare_questions = False
     if "topic_id" in payload:
         topic_id, topic_error = _resolve_document_topic(conn, user["id"], payload)
         if topic_error:
             conn.close()
             return topic_error
         learner_topics.set_document_topic(conn, user["id"], document_id, topic_id)
+        prepare_questions = topic_id is not None and _has_ai_consent(conn, user["id"])
 
     conn.close()
+    if prepare_questions:
+        start_enhancement_job(document_id, DB_PATH)
     return jsonify({"ok": True})
 
 
@@ -909,8 +889,17 @@ def delete_my_document(user, document_id):
 @app.route("/api/documents/<int:document_id>/reset", methods=["POST"])
 @require_user
 def reset_my_document(user, document_id):
+    # Optional body {"topics": [...], "warnings": [...]}: "start fresh" on a re-upload
+    # sends the newly chunked cards so the saved document is rebuilt from them.
+    payload = request.get_json(silent=True) or {}
+    topics = _payload_topics(payload)
+    if topics is not None and (not isinstance(topics, list) or not topics):
+        return _document_error_response("invalid_topics", "Topics must be a non-empty list.", 400)
+    warnings = payload.get("warnings") if isinstance(payload.get("warnings"), list) else []
+
     conn = sqlite3.connect(DB_PATH)
-    ok = docstore.reset_progress(conn, user["id"], document_id)
+    conn.row_factory = sqlite3.Row
+    ok = docstore.reset_progress(conn, user["id"], document_id, topics=topics, warnings=warnings)
     conn.close()
     if not ok:
         return _document_error_response("not_found", "Document not found.", 404)
@@ -1093,8 +1082,13 @@ def update_my_settings(user):
         return _document_error_response("invalid_ai_consent", "ai_consent must be 'accepted' or 'declined'.", 400)
 
     conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    newly_accepted = ai_consent == "accepted" and not _has_ai_consent(conn, user["id"])
     settings = docstore.set_user_settings(conn, user["id"], ai_consent)
+    filed = docstore.list_filed_documents(conn, user["id"]) if newly_accepted else []
     conn.close()
+    # "Turning on AI adds questions": also to material filed while it was off.
+    start_enhancement_jobs(filed, DB_PATH)
     return jsonify(settings)
 
 

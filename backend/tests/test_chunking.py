@@ -537,3 +537,172 @@ def test_canva_style_deck_end_to_end():
         for i, block in enumerate(c["content"]):
             if block["type"] == "subheading":
                 assert i + 1 < len(c["content"])
+
+
+def test_parts_are_filled_before_continuing():
+    # 4 paragraphs of 20 words = 80 weight with a 50 limit: the first part must be
+    # filled (40) rather than balanced into thin halves, and nothing is lost.
+    content = [{"type": "paragraph", "text": _long(20, c)} for c in "abcd"]
+    parts = paginate_card(content, max_weight=50)
+
+    weights = [sum(len(b["text"].split()) for b in part) for part in parts]
+    assert weights[0] == 40
+    assert sum(weights) == 80
+
+
+def test_slightly_oversized_card_does_not_leave_a_sliver():
+    # 52 weight with a 50 limit: folding a 2-word sliver into one card beats a
+    # near-empty continuation card.
+    content = [{"type": "paragraph", "text": _long(25, "a")},
+               {"type": "paragraph", "text": _long(25, "b")},
+               {"type": "paragraph", "text": "Short tail."}]
+    parts = paginate_card(content, max_weight=50)
+    assert len(parts) == 1
+
+
+# ---------------------------------------------------------------------------
+# Continuation markers ("CONT...", "Topic (cont.)") and tiny continuation parts
+# ---------------------------------------------------------------------------
+
+from chunking.continuation import split_continuation  # noqa: E402
+
+
+def _deck(slides: list) -> bytes:
+    """slides: list of (title, [body lines]); a title slide is added first."""
+    prs = Presentation()
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    title_slide.shapes.title.text = "Software Engineering"
+    for title, lines in slides:
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        slide.shapes.title.text = title
+        frame = slide.placeholders[1].text_frame
+        frame.text = lines[0]
+        for line in lines[1:]:
+            frame.add_paragraph().text = line
+    return _pptx_bytes(prs)
+
+
+def _all_cards(result: dict) -> list:
+    return [card for topic in result["topics"] for card in topic["cards"]]
+
+
+def test_continuation_marker_variants_are_recognised():
+    bare = ["CONT...", "cont", "Cont.", "cont…", "(cont.)", "(Continued)", "continued",
+            "Contd", "contd.", "con't", "Con’t", "[cont...]", "- cont -"]
+    for title in bare:
+        assert split_continuation(title) == ("", True), title
+
+    assert split_continuation("Software Paradigms (cont.)") == ("Software Paradigms", True)
+    assert split_continuation("Software Paradigms cont...") == ("Software Paradigms", True)
+    assert split_continuation("Software Paradigms - Continued") == ("Software Paradigms", True)
+    assert split_continuation("Software Paradigms (contd)") == ("Software Paradigms", True)
+
+    # words that merely start with "cont" are real titles
+    for title in ["Course Content", "Contents of a Process", "Control Flow", "Context"]:
+        assert split_continuation(title) == (title, False), title
+
+
+def test_bare_cont_slide_merges_into_half_full_previous_card():
+    deck = _deck([
+        ("SOFTWARE PARADIGMS", [
+            "A software paradigm is a model that describes the approach taken to develop "
+            "software, covering the methods, tools and processes a team follows."
+        ]),
+        ("CONT...", ["The diagram bellow shows the categories involved:"]),
+    ])
+    result = chunk_extracted(extract_document(deck, "se.pptx"))
+    cards = _all_cards(result)
+
+    assert len(cards) == 1
+    assert cards[0]["title"] == "SOFTWARE PARADIGMS"
+    assert cards[0]["total_parts"] == 1
+    texts = [b.get("text", "") for b in cards[0]["content"]]
+    assert texts[-1] == "The diagram bellow shows the categories involved:"
+    assert not any("CONT" in c["title"].upper() for c in cards)
+
+
+def test_cont_suffix_slide_after_full_slide_becomes_continuation_card():
+    full_lines = [_long(14, c) for c in "abcde"]  # 5 bullets x (14 + 4) = 90 weight: full
+    more_lines = [_long(14, c) for c in "fgh"]  # 54 weight: too much to squeeze in
+    deck = _deck([("Topic", full_lines), ("Topic (cont.)", more_lines)])
+    result = chunk_extracted(extract_document(deck, "t.pptx"))
+    cards = _all_cards(result)
+
+    assert len(cards) >= 2
+    assert all(card["title"] == "Topic" for card in cards)
+    assert len({card["group_id"] for card in cards}) == 1
+    assert [c["part_number"] for c in cards] == list(range(1, len(cards) + 1))
+    assert all(c["total_parts"] == len(cards) for c in cards)
+    # the first card is really full before continuing
+    from chunking.blocks import TARGET_MAX_WEIGHT, card_weight
+    assert card_weight(cards[0]["content"]) >= TARGET_MAX_WEIGHT * 0.75
+
+
+def test_bare_cont_slide_with_nothing_before_it_gets_a_real_title():
+    deck = _deck([("Cont...", ["Requirements are gathered from stakeholders through interviews"])])
+    cards = _all_cards(chunk_extracted(extract_document(deck, "x.pptx")))
+    assert len(cards) == 1
+    assert "cont" not in cards[0]["title"].lower()
+
+
+def test_cont_heading_in_a_document_continues_the_previous_section():
+    text = (
+        "# Software Engineering\n\n"
+        "## Software Paradigms\n\n"
+        "A software paradigm describes the approach taken to build software, the methods and tools.\n\n"
+        "## CONT...\n\n"
+        "The diagram below shows the categories involved:\n"
+    )
+    cards = _all_cards(chunk_pasted_text(text))
+    assert [c["title"] for c in cards] == ["Software Paradigms"]
+
+
+def test_pagination_never_leaves_one_short_line_on_its_own_card():
+    # a short line after content that already fills the card
+    content = [{"type": "paragraph", "text": _long(14, "a")},
+               {"type": "paragraph", "text": _long(14, "b")},
+               {"type": "paragraph", "text": "A short closing remark."}]
+    assert len(paginate_card(content, max_weight=30)) == 1
+
+    # even when the card before it is one unsplittable block that is already full
+    content = [{"type": "paragraph", "text": _long(30, "a")},
+               {"type": "paragraph", "text": "A short closing remark."}]
+    assert len(paginate_card(content, max_weight=30)) == 1
+
+    # a short line before an unsplittable block is not stranded either
+    content = [{"type": "paragraph", "text": "Short intro line."},
+               {"type": "paragraph", "text": _long(30, "a")}]
+    assert len(paginate_card(content, max_weight=30)) == 1
+
+
+def test_pagination_has_no_tiny_continuation_parts_across_many_shapes():
+    max_weight = 40
+    for n_long in range(1, 7):
+        for long_words in (8, 15, 22, 35):
+            for tail_words in (2, 5, 9):
+                content = [{"type": "paragraph", "text": _long(long_words, f"p{i}x")} for i in range(n_long)]
+                content.append({"type": "paragraph", "text": _long(tail_words, "t")})
+                parts = paginate_card(content, max_weight=max_weight)
+                if len(parts) == 1:
+                    continue
+                for part in parts:
+                    words = sum(len(b["text"].split()) for b in part)
+                    assert not (len(part) == 1 and words <= 16), (n_long, long_words, tail_words, parts)
+                    assert words >= max_weight * 0.2, (n_long, long_words, tail_words, words)
+
+
+def test_figure_reference_line_stays_with_text_before_it():
+    content = [{"type": "paragraph", "text": _long(26, "a")},
+               {"type": "paragraph", "text": "The diagram below shows the categories involved:"},
+               ]
+    parts = paginate_card(content, max_weight=30)
+    assert len(parts) == 1
+
+    # a colon lead-in is kept with what it introduces, not left at the end of a part
+    content = [{"type": "paragraph", "text": _long(20, "a")},
+               {"type": "paragraph", "text": "The main categories are:"},
+               {"type": "list_item", "level": 0, "text": _long(12, "b")},
+               {"type": "list_item", "level": 0, "text": _long(12, "c")}]
+    parts = paginate_card(content, max_weight=30)
+    for part in parts:
+        assert not part[-1]["text"].endswith(":"), parts

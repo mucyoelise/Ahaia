@@ -1,8 +1,9 @@
-"""Seeds a fresh database with the demo quiz content and demo accounts.
+"""Seeds a fresh database with the demo accounts.
 
 The database itself is created automatically the first time the backend starts
-(app.py's init_db), so this is only needed for the *content*: the quiz topics,
-questions and options in seed_data.json, plus a couple of logins to try the app.
+(app.py's init_db), so this is only needed for a couple of logins to try the app.
+There is no demo quiz content: quiz questions come from learners' own uploads and the
+Create Quiz page. Topics listed in seed_data.json (none by default) are added too.
 
 Usage (from the backend/ folder):
     .venv/Scripts/python.exe seed.py                    # Windows

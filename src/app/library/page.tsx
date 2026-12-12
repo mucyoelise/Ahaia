@@ -27,6 +27,8 @@ interface DocumentSummary {
   understood_count: number;
   confused_count: number;
   saved_count: number;
+  question_count: number;
+  questions_limited: boolean;
   quiz_answered_count: number;
   quiz_correct_count: number;
 }
@@ -44,6 +46,10 @@ export default function LibraryPage() {
   const [renameValue, setRenameValue] = useState('');
   const [aiAvailable, setAiAvailable] = useState(false);
   const [aiConsent, setAiConsent] = useState<'accepted' | 'declined' | null>(null);
+  // Both known, so the notes about quiz questions don't flash up wrongly while loading.
+  const [statusLoaded, setStatusLoaded] = useState(false);
+  const [consentLoaded, setConsentLoaded] = useState(false);
+  const settingsLoaded = statusLoaded && consentLoaded;
   const [resetTarget, setResetTarget] = useState<DocumentSummary | null>(null);
   const [topicEditingId, setTopicEditingId] = useState<number | null>(null);
   const [manageTopicsOpen, setManageTopicsOpen] = useState(false);
@@ -74,7 +80,11 @@ export default function LibraryPage() {
   useEffect(() => {
     fetch(`${API_URL}/api/ai/status`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((body) => body && setAiAvailable(body.available))
+      .then((body) => {
+        if (!body) return;
+        setAiAvailable(body.available);
+        setStatusLoaded(true);
+      })
       .catch(() => {});
   }, []);
 
@@ -82,9 +92,22 @@ export default function LibraryPage() {
     if (!token) return;
     fetch(`${API_URL}/api/me/settings`, { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => (r.ok ? r.json() : null))
-      .then((body) => body && setAiConsent(body.ai_consent))
+      .then((body) => {
+        if (!body) return;
+        setAiConsent(body.ai_consent);
+        setConsentLoaded(true);
+      })
       .catch(() => {});
   }, [token]);
+
+  // Linked from the notes about AI questions. The switch only appears once the server has
+  // said AI is available, so the browser's own jump to it comes too early.
+  useEffect(() => {
+    if (!aiAvailable || window.location.hash !== '#ai-simplification') return;
+    const toggle = document.getElementById('ai-simplification');
+    toggle?.scrollIntoView({ block: 'center' });
+    toggle?.focus();
+  }, [aiAvailable]);
 
   const updateAiConsent = async (value: 'accepted' | 'declined') => {
     if (!token) return;
@@ -243,13 +266,15 @@ export default function LibraryPage() {
                 <div className="min-w-0">
                   <p className="text-sm text-white font-medium">AI simplification</p>
                   <p className="text-xs text-slate-500">
-                    {aiConsent === 'accepted' ? 'On — your notes may be sent to an AI service to simplify them.' : 'Off — only your original text is used.'}
+                    {aiConsent === 'accepted' ? 'On — your notes may be sent to an AI service to simplify them and write quiz questions.' : 'Off — only your original text is used, and no quiz questions are written.'}
                   </p>
                 </div>
               </div>
               <button
+                id="ai-simplification"
                 type="button"
                 role="switch"
+                aria-label="AI simplification"
                 aria-checked={aiConsent === 'accepted'}
                 onClick={() => updateAiConsent(aiConsent === 'accepted' ? 'declined' : 'accepted')}
                 className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors shrink-0 ${
@@ -397,7 +422,36 @@ export default function LibraryPage() {
                             Quick checks: {doc.quiz_correct_count} of {doc.quiz_answered_count} correct
                           </span>
                         )}
+                        {doc.question_count > 0 && (
+                          <span>
+                            {doc.question_count} quiz question{doc.question_count === 1 ? '' : 's'}
+                          </span>
+                        )}
                       </div>
+                      {doc.questions_limited ? (
+                        <p className="text-xs text-slate-400 mt-2">
+                          {doc.question_count === 0
+                            ? "This material doesn't have enough content for quiz questions."
+                            : `This material only has enough content for ${doc.question_count} quiz question${doc.question_count === 1 ? '' : 's'}.`}
+                        </p>
+                      ) : (
+                        doc.question_count === 0 &&
+                        settingsLoaded &&
+                        (!aiAvailable ? (
+                          <p className="text-xs text-slate-400 mt-2">
+                            No quiz questions: AI questions are not available on this server.
+                          </p>
+                        ) : (
+                          aiConsent !== 'accepted' && (
+                            <p className="text-xs text-slate-400 mt-2">
+                              No quiz questions yet. Turning on AI simplification adds them.{' '}
+                              <a href="#ai-simplification" className="text-sky-400 hover:underline">
+                                Go to the switch
+                              </a>
+                            </p>
+                          )
+                        ))
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap pt-1">
@@ -474,7 +528,7 @@ export default function LibraryPage() {
               {resetTarget.title}
             </p>
             <p id="reset-progress-description" className="text-sm text-slate-300 leading-relaxed">
-              This clears your Got it, Confused and Saved marks and your quick-check answers for this material, including what they added to your topic&apos;s understanding. This can&apos;t be undone.
+              This clears your Got it, Confused and Saved marks and your quiz answers for this material, including what they added to your topic&apos;s understanding. This can&apos;t be undone.
             </p>
             <div className="flex justify-end gap-2 mt-5">
               <button

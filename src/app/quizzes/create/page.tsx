@@ -194,6 +194,12 @@ export default function CreateQuizPage() {
       return;
     }
     
+    if (selectedTopic === null) {
+      setErrorMessage('Choose a topic for this question');
+      setTimeout(() => setErrorMessage(''), 3000);
+      return;
+    }
+
     const hasEmptyOption = options.some(opt => !opt.text.trim());
     if (hasEmptyOption) {
       setErrorMessage('All options must have text');
@@ -303,7 +309,10 @@ export default function CreateQuizPage() {
             <form onSubmit={handleSubmit}>
               {/* Topic Selection */}
               <div className="mb-6">
-                <label className="block text-gray-300 mb-2 font-medium">Topic</label>
+                <label className="block text-gray-300 mb-1 font-medium">Topic</label>
+                <p className="text-sm text-gray-400 mb-2">
+                  The question appears on the Quizzes page for learners who are pursuing this topic.
+                </p>
                 <div className="flex flex-wrap gap-2 mb-3">
                   {topics.map(topic => (
                     <button

@@ -1,4 +1,5 @@
 from .blocks import TARGET_MIN_WEIGHT, card_weight, content_block, is_noise_block
+from .continuation import normalize_title, split_continuation
 
 
 def chunk_document_blocks(extracted: dict) -> list:
@@ -55,15 +56,32 @@ def _group_by_heading(blocks: list, topic_level: int, card_level: int) -> list:
         current_section = {"title": title, "title_source": title_source, "content": [], "location": dict(location)}
         current_topic["sections"].append(current_section)
 
+    def continues(heading_text: str, current) -> tuple:
+        # "CONT...", "Topic (cont.)" etc. continue the current topic/section rather
+        # than opening a new one; returns (continues_current, title_without_marker).
+        base, is_marked = split_continuation(heading_text)
+        if not is_marked:
+            return False, heading_text
+        if current is not None and (
+            not base or (current["title"] and normalize_title(current["title"]) == normalize_title(base))
+        ):
+            return True, base
+        return False, base or None
+
     for block in blocks:
         if block["type"] == "heading":
             if block["level"] <= topic_level:
-                start_topic(block["text"])
+                keep, title = continues(block["text"], current_topic)
+                if not keep:
+                    start_topic(title or "Untitled document")
                 continue
             if block["level"] <= card_level:
                 if current_topic is None:
                     start_topic("Untitled document")
-                start_section(block["text"], "heading", block["location"])
+                keep, title = continues(block["text"], current_section)
+                if not keep:
+                    source = "heading" if title else "generated_fallback"
+                    start_section(title, source, block["location"])
                 continue
             # A heading deeper than our two structural tiers is folded into the
             # current card as a plain paragraph line, not a new boundary — the

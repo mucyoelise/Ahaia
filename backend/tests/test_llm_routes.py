@@ -13,6 +13,7 @@ os.environ["DB_PATH"] = _tmp_db_path
 
 import app as flask_app_module  # noqa: E402
 from llm import jobs as jobs_module  # noqa: E402
+from tests.ai_fakes import answer_check, is_answer_check  # noqa: E402
 
 flask_app_module.app.config["TESTING"] = True
 
@@ -159,6 +160,10 @@ class _FakeJobProvider:
 
     def complete_json(self, system_prompt, user_prompt):
         self.calls += 1
+        if is_answer_check(system_prompt):
+            return answer_check(user_prompt, [
+                {"question": "What do mitochondria do?", "options": ["Make energy", "Store water"], "correct_index": 0}
+            ])
         return json.dumps(
             {
                 "cards": [
@@ -195,7 +200,10 @@ def test_enhancement_job_updates_document_and_is_cached(client):
     assert status == {"status": "done", "total_topics": 1, "completed_topics": 1}
 
     detail = client.get(f"/api/documents/{document_id}", headers={"Authorization": f"Bearer {token}"}).get_json()
-    card = detail["topics"][0]["cards"][0]
+    # The simplified text is packed into its own cards; the original cards stay as
+    # they were (shown when the learner switches to the lecturer's original).
+    assert detail["topics"][0]["cards"][0]["enhanced"] is None
+    card = detail["topics"][0]["simplified_cards"][0]
     assert card["enhanced"]["title"] == "Organelles"
     assert card["enhanced"]["key_terms"] == [{"term": "mitochondria", "definition": "makes energy"}]
     assert detail["topics"][0]["quick_check"][0]["question"] == "What do mitochondria do?"

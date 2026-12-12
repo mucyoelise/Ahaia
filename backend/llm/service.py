@@ -32,6 +32,10 @@ _VAGUE_QUESTION_PATTERNS = (
 )
 
 
+# The cards are numbered only in the prompt; a learner can't know what "Card 3" is.
+_CARD_REFERENCE = re.compile(r"\bcards?\s*#?\s*\d+\b|\bcard_index\b", re.IGNORECASE)
+
+
 def _looks_vague(question: str) -> bool:
     return any(pattern.search(question) for pattern in _VAGUE_QUESTION_PATTERNS)
 
@@ -192,34 +196,44 @@ def _looks_awkward(title: str) -> bool:
     return any(marker in lowered for marker in AWKWARD_TITLE_MARKERS)
 
 
-def enhance_topic(provider, topic: dict) -> dict:
+def enhance_topic(provider, topic: dict, question_count: int = None) -> dict:
     """Calls the LLM once for the whole topic, validates the response, retries
     once on a bad response, and returns {"cards": {group_id: enhancement}, "quick_check": [...]}.
+    `question_count` is how many questions to ask for (None: the usual 2 to 3).
     Never raises for a *content* problem — only transport/rate-limit failures
     (LLMError) propagate, so the caller can decide how to handle those."""
     groups = group_cards_by_group_id(topic)
     if not groups:
         return {"cards": {}, "quick_check": []}
 
-    result = _request_enhancement(provider, topic["title"], groups)
+    result = _request_enhancement(provider, topic["title"], groups, question_count)
     if result is None:
-        result = _request_enhancement(provider, topic["title"], groups)
+        result = _request_enhancement(provider, topic["title"], groups, question_count)
     if result is None:
         return {"cards": {}, "quick_check": []}
 
     return _apply_grounding_check(provider, topic, groups, result)
 
 
-def _request_enhancement(provider, topic_title: str, groups: list):
+def _request_enhancement(provider, topic_title: str, groups: list, question_count: int = None):
     cards_block = "\n\n".join(
         prompts.ENHANCE_CARD_BLOCK_TEMPLATE.format(
             index=i, title_source=g["title_source"], title=g["title"], content_text=g["text"]
         )
         for i, g in enumerate(groups)
     )
-    user_prompt = prompts.ENHANCE_USER_PROMPT_TEMPLATE.format(topic_title=topic_title, cards_block=cards_block)
+    if question_count is None:
+        rules = prompts.question_rules("include 2 to 3")
+    elif question_count:
+        rules = prompts.question_rules(f"write exactly {question_count}")
+    else:
+        rules = prompts.NO_QUESTIONS_RULE
+    user_prompt = prompts.ENHANCE_USER_PROMPT_TEMPLATE.format(
+        topic_title=topic_title, cards_block=cards_block, question_rules=rules
+    )
     raw = provider.complete_json(prompts.ENHANCE_SYSTEM_PROMPT, user_prompt)
-    return _parse_and_validate_enhancement(raw, groups)
+    limit = MAX_QUICK_CHECK_QUESTIONS if question_count is None else question_count
+    return _parse_and_validate_enhancement(raw, groups, limit)
 
 
 def _apply_grounding_check(provider, topic: dict, groups: list, result: dict) -> dict:
@@ -270,7 +284,7 @@ def _apply_grounding_check(provider, topic: dict, groups: list, result: dict) ->
     return result
 
 
-def _parse_and_validate_enhancement(raw: str, groups: list):
+def _parse_and_validate_enhancement(raw: str, groups: list, question_limit: int = MAX_QUICK_CHECK_QUESTIONS):
     try:
         data = json.loads(raw)
     except (json.JSONDecodeError, TypeError, ValueError):
@@ -293,15 +307,17 @@ def _parse_and_validate_enhancement(raw: str, groups: list):
     if not validated_cards:
         return None  # the whole response was useless — caller retries once
 
-    quick_check = []
-    for item in (data.get("quick_check") or [])[: MAX_QUICK_CHECK_QUESTIONS + 1]:
-        validated_q = _validate_quick_check_question(item, by_index)
-        if validated_q:
-            quick_check.append(validated_q)
-        if len(quick_check) >= MAX_QUICK_CHECK_QUESTIONS:
-            break
+    return {
+        "cards": validated_cards,
+        "quick_check": validate_questions(data.get("quick_check"), groups, question_limit),
+    }
 
-    return {"cards": validated_cards, "quick_check": quick_check}
+
+def validate_questions(items, groups: list, limit: int) -> list:
+    """The questions that pass the filters, at most `limit`."""
+    by_index = dict(enumerate(groups))
+    questions = [_validate_quick_check_question(item, by_index) for item in (items if isinstance(items, list) else [])]
+    return [question for question in questions if question][:limit]
 
 
 def _validate_card_enhancement(item: dict, group: dict):
@@ -388,6 +404,8 @@ def _validate_quick_check_question(item: dict, by_index: dict):
     # Extra safety net: reject vague "why is X important" style questions even
     # if the model's self-check claimed they were fine.
     if _looks_vague(question):
+        return None
+    if any(_CARD_REFERENCE.search(text) for text in (question, explanation, *options)):
         return None
 
     group = by_index.get(card_index) if isinstance(card_index, int) else None

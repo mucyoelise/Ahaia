@@ -54,6 +54,7 @@ backend/quiz_app.db
 backend/*.db-journal
 backend/*.db-wal
 backend/*.db-shm
+backend/*.backup.db
 
 # large local videos — keep out of git
 public/*.mp4

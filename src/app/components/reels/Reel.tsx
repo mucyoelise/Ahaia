@@ -1,21 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { FaRegStickyNote, FaCheckCircle, FaQuestionCircle, FaBookmark, FaRobot } from 'react-icons/fa';
-import {
-  FiBookOpen,
-  FiTarget,
-  FiZap,
-  FiStar,
-  FiInfo,
-  FiList,
-  FiThumbsUp,
-  FiThumbsDown,
-  FiArrowRight,
-  FiArrowDown,
-  FiCheck,
-  FiHelpCircle,
-  FiBookmark,
-} from 'react-icons/fi';
+import { FaCheckCircle, FaQuestionCircle, FaBookmark, FaRobot } from 'react-icons/fa';
+import { FiArrowRight, FiArrowDown, FiCheck, FiHelpCircle, FiBookmark } from 'react-icons/fi';
 import {
   useReelStore,
   PlaybackItem,
@@ -26,30 +12,14 @@ import {
   BOTTOM_ACTIONS_HEIGHT,
   BOTTOM_ZONE_HEIGHT,
 } from '@/app/store/useReelStore';
+import { cardGroupIds } from '@/app/store/mergedCards';
+import { CardBlocks, NotesButton, SimplifiedExtras } from './CardBlocks';
 import QuickCheckRound from './QuickCheckRound';
 
 interface ReelProps {
   item: PlaybackItem;
   isActive: boolean;
   isLast: boolean;
-}
-
-// Common template labels get a small matching icon — purely decorative, falls back
-// to a plain accent dot for anything not in this list.
-const LABEL_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
-  definition: FiBookOpen,
-  goal: FiTarget,
-  example: FiZap,
-  'key idea': FiStar,
-  note: FiInfo,
-  summary: FiList,
-  advantages: FiThumbsUp,
-  disadvantages: FiThumbsDown,
-};
-
-function labelIcon(text: string) {
-  const key = text.replace(/:\s*$/, '').trim().toLowerCase();
-  return LABEL_ICONS[key];
 }
 
 const CONTENT_TOP = HEADER_ZONE_HEIGHT;
@@ -59,7 +29,6 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
   const [progress, setProgress] = useState(0);
   const [confusedMessageVisible, setConfusedMessageVisible] = useState(false);
   const [overflowState, setOverflowState] = useState<'fits' | 'shrunk' | 'scroll'>('fits');
-  const [activeTermIndex, setActiveTermIndex] = useState<number | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const {
     isPlaying,
@@ -69,7 +38,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
     openNotesSheet,
     openExplainSheet,
     setCardStatus,
-    toggleCardSaved,
+    setCardSaved,
     simplifiedMode,
     toggleSimplifiedMode,
     topics,
@@ -83,51 +52,57 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
 
   const card = item.kind === 'card' ? item.card : null;
   const enhanced = card?.enhanced || null;
-  const showSimplified = simplifiedMode && !!enhanced;
+  const showSimplified = simplifiedMode && (!!enhanced || !!card?.sections?.some((section) => section.enhanced));
   const displayTitle = showSimplified && enhanced ? enhanced.title : card?.title;
   const displayContent: CardContentBlock[] = showSimplified && enhanced ? enhanced.content : card?.content || [];
   const durationSeconds = card ? card.estimated_read_seconds : TOPIC_INTRO_SECONDS;
   const color = topicColor(item.topicIndex);
   const isContinuation = !!card && card.part_number > 1;
   const continuesNext = !!card && card.part_number < card.total_parts;
-  const groupId = card?.group_id || null;
+  const groupIds = card ? cardGroupIds(card) : [];
+  // Whether this logical card has an AI-simplified version to switch to — checked
+  // on the topic's simplified packing, since in "Lecturer's original" mode the
+  // displayed card itself carries no simplified text.
+  const hasSimplified =
+    !!enhanced ||
+    (item.kind === 'card' && !!item.topic.simplified_cards?.some((c) => groupIds.includes(c.group_id) && !!c.enhanced));
   const status = card?.status || null;
   const isSaved = card?.saved || false;
-  const hasNotes = !!card?.content.some((b) => b.type === 'notes');
+  // A merged card always has the notes sheet: it holds each section's original text.
+  const hasNotes = !!card?.sections || !!card?.content.some((b) => b.type === 'notes');
 
   // "Got it" marks the card understood, gives a quick checkmark, then moves on — but
   // tapping an already-understood card (e.g. after navigating back to it) just undoes
   // it in place, since forcing another advance while reviewing would be unexpected.
   const applyGotIt = () => {
-    if (!groupId) return;
+    if (!card) return;
     if (status === 'got_it') {
-      setCardStatus(groupId, null);
+      setCardStatus(groupIds, null);
       return;
     }
-    setCardStatus(groupId, 'got_it');
+    setCardStatus(groupIds, 'got_it');
     setConfusedMessageVisible(false);
     setTimeout(() => nextItem(), 550);
   };
 
   const applyConfused = () => {
-    if (!groupId) return;
+    if (!card) return;
     if (status === 'confused') {
-      setCardStatus(groupId, null);
+      setCardStatus(groupIds, null);
       setConfusedMessageVisible(false);
       return;
     }
-    setCardStatus(groupId, 'confused');
+    setCardStatus(groupIds, 'confused');
     setConfusedMessageVisible(true);
   };
 
   const applySave = () => {
-    if (!groupId) return;
-    toggleCardSaved(groupId);
+    if (!card) return;
+    setCardSaved(groupIds, !isSaved);
   };
 
   useEffect(() => {
     setConfusedMessageVisible(false);
-    setActiveTermIndex(null);
   }, [item.id]);
 
   useEffect(() => {
@@ -159,7 +134,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isActive, item.kind, groupId, status, isSaved]);
+  }, [isActive, item.id, item.kind, status, isSaved]);
 
   // Reset progress whenever this item becomes active again — not just on mount —
   // so revisiting an item doesn't keep stale state from last time.
@@ -248,7 +223,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
         {item.kind === 'topic_intro' ? (
           <motion.div
             key={item.id}
-            className="absolute inset-x-0 flex flex-col items-center justify-center text-center px-8"
+            className="absolute inset-x-0 flex flex-col items-center justify-center text-center px-8 md:px-24"
             style={{ top: CONTENT_TOP, bottom: CONTENT_BOTTOM }}
             variants={textVariants}
             initial="hidden"
@@ -279,21 +254,21 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             onSubmit={submitQuizAnswer}
             onReport={reportQuizQuestion}
             onReviewCard={(gid) => jumpToCardByGroupId(gid)}
-            onMarkConfused={(gid) => setCardStatus(gid, 'confused')}
+            onMarkConfused={(gid) => setCardStatus([gid], 'confused')}
             onContinue={() => (isLast ? finish() : nextItem())}
           />
         ) : (
           <motion.div
             key={item.id}
             ref={contentRef}
-            className={`absolute inset-x-0 px-14 ${overflowState === 'scroll' ? 'overflow-y-auto' : 'overflow-hidden'}`}
+            className={`absolute inset-x-0 px-14 md:px-16 ${overflowState === 'scroll' ? 'overflow-y-auto' : 'overflow-hidden'}`}
             style={{ top: CONTENT_TOP, bottom: CONTENT_BOTTOM }}
             variants={textVariants}
             initial="hidden"
             animate="visible"
             exit="exit"
           >
-            <div className="max-w-full">
+            <div className="max-w-full md:max-w-[45rem] md:mx-auto md:px-8">
               <div className="flex items-center gap-1.5 mb-2.5 max-w-full flex-wrap">
                 <div
                   className={`inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded-full border min-w-0 ${color.text} ${color.bg} ${color.border}`}
@@ -321,7 +296,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
                   </span>
                 )}
 
-                {enhanced && (
+                {hasSimplified && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -346,13 +321,15 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
                 <p className="text-[11px] text-white/40 italic mb-1">Continued from previous card</p>
               )}
 
-              <h2
-                className={`font-semibold text-white leading-snug mb-1 [overflow-wrap:anywhere] ${
-                  shrink ? 'text-lg sm:text-xl' : 'text-xl sm:text-2xl'
-                }`}
-              >
-                {displayTitle}
-              </h2>
+              {!card?.sections && (
+                <h2
+                  className={`font-semibold text-white leading-snug mb-1 [overflow-wrap:anywhere] ${
+                    shrink ? 'text-lg sm:text-xl' : 'text-xl sm:text-2xl'
+                  }`}
+                >
+                  {displayTitle}
+                </h2>
+              )}
 
               {card && card.total_parts > 1 && (
                 <p className="text-[11px] text-white/50 font-medium mb-3">
@@ -360,113 +337,28 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
                 </p>
               )}
 
-              <div className="space-y-2.5 text-left">
-                {displayContent.map((block, idx) => {
-                  if (block.type === 'notes') {
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openNotesSheet();
-                        }}
-                        className={`flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10 transition-colors px-3.5 py-2.5 text-white/70 hover:text-white/90 ${
-                          shrink ? 'text-xs' : 'text-sm'
+              {card?.sections ? (
+                <div className="space-y-6">
+                  {card.sections.map((section) => (
+                    <section key={section.group_id}>
+                      <h2
+                        className={`font-semibold text-white leading-snug mb-1.5 [overflow-wrap:anywhere] ${
+                          shrink ? 'text-base sm:text-lg' : 'text-lg sm:text-xl'
                         }`}
                       >
-                        <FaRegStickyNote className="w-3.5 h-3.5 shrink-0" />
-                        <span className="font-semibold">Lecturer&apos;s notes</span>
-                      </button>
-                    );
-                  }
-
-                  if (block.type === 'table' && block.rows) {
-                    return (
-                      <div key={idx} className="overflow-x-auto rounded-lg border border-white/10">
-                        <table className={`w-full text-white/85 ${shrink ? 'text-xs' : 'text-sm'}`}>
-                          <tbody>
-                            {block.rows.map((row, rowIdx) => (
-                              <tr key={rowIdx} className={rowIdx === 0 ? 'bg-white/10 font-semibold' : 'odd:bg-white/[0.03]'}>
-                                {row.map((cell, cellIdx) => (
-                                  <td key={cellIdx} className="px-3 py-2 border-b border-white/5 [overflow-wrap:anywhere]">
-                                    {cell}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    );
-                  }
-
-                  if (block.type === 'subheading') {
-                    const Icon = labelIcon(block.text || '');
-                    return (
-                      <p
-                        key={idx}
-                        className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-sky-300 pt-1 ${
-                          shrink ? 'text-[10px]' : 'text-xs'
-                        }`}
-                      >
-                        {Icon ? <Icon className="w-3.5 h-3.5 shrink-0" /> : <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />}
-                        <span className="[overflow-wrap:anywhere]">{block.text}</span>
-                      </p>
-                    );
-                  }
-
-                  if (block.type === 'list_item') {
-                    return (
-                      <p
-                        key={idx}
-                        style={{ marginLeft: `${(block.level || 0) * 1.1}rem` }}
-                        className={`text-white/90 leading-relaxed [overflow-wrap:anywhere] flex gap-2 ${
-                          shrink ? 'text-sm' : 'text-base'
-                        }`}
-                      >
-                        <span className="text-white/40 shrink-0">•</span>
-                        <span>{block.text}</span>
-                      </p>
-                    );
-                  }
-
-                  return (
-                    <p key={idx} className={`text-white/90 leading-relaxed [overflow-wrap:anywhere] ${shrink ? 'text-sm' : 'text-base'}`}>
-                      {block.text}
-                    </p>
-                  );
-                })}
-              </div>
-
-              {showSimplified && enhanced && enhanced.key_terms.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 mt-3">
-                  {enhanced.key_terms.map((term, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveTermIndex(activeTermIndex === idx ? null : idx);
-                      }}
-                      className="text-xs font-medium px-2.5 py-1 rounded-full bg-violet-500/15 border border-violet-500/30 text-violet-200 hover:bg-violet-500/25 transition-colors"
-                    >
-                      {term.term}
-                    </button>
+                        {section.title}
+                      </h2>
+                      <CardBlocks blocks={section.content} size={shrink ? 'sm' : 'md'} onOpenNotes={openNotesSheet} />
+                      {section.enhanced && <SimplifiedExtras enhanced={section.enhanced} />}
+                    </section>
                   ))}
+                  <NotesButton shrink={shrink} onOpen={openNotesSheet} />
                 </div>
-              )}
-              {showSimplified && enhanced && activeTermIndex !== null && enhanced.key_terms[activeTermIndex] && (
-                <p className="mt-2 text-xs text-violet-200/90 bg-violet-500/10 border border-violet-500/20 rounded-lg px-3 py-2 [overflow-wrap:anywhere]">
-                  <strong>{enhanced.key_terms[activeTermIndex].term}:</strong> {enhanced.key_terms[activeTermIndex].definition}
-                </p>
-              )}
-
-              {showSimplified && enhanced && enhanced.example && (
-                <div className="mt-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3.5 py-2.5">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-300 mb-1">Example</p>
-                  <p className="text-sm text-emerald-100/90 [overflow-wrap:anywhere]">{enhanced.example}</p>
-                </div>
+              ) : (
+                <>
+                  <CardBlocks blocks={displayContent} size={shrink ? 'sm' : 'md'} onOpenNotes={openNotesSheet} />
+                  {showSimplified && enhanced && <SimplifiedExtras key={item.id} enhanced={enhanced} />}
+                </>
               )}
 
               {overflowState === 'scroll' && (
@@ -495,13 +387,17 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             <div className="flex items-center justify-center gap-4 mt-2">
               {/* No AI provider configured on the server → no button at all, rather
                   than a button that can only ever end in an error. */}
-              {aiAvailable && groupId && card && (
+              {aiAvailable && card && (
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     setConfusedMessageVisible(false);
-                    openExplainSheet(groupId, card.title);
+                    openExplainSheet(
+                      card.sections
+                        ? card.sections.map((section) => ({ groupId: section.group_id, title: section.title }))
+                        : [{ groupId: card.group_id, title: card.title }]
+                    );
                   }}
                   className="text-xs font-semibold text-amber-300 hover:text-amber-200 underline underline-offset-2"
                 >
@@ -528,7 +424,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
 
       {item.kind === 'card' && (
         <div
-          className="absolute inset-x-0 flex items-center justify-center gap-2 px-3 z-10"
+          className="absolute inset-x-0 flex items-center justify-center gap-2 px-3 md:px-24 z-10"
           style={{ bottom: BOTTOM_ZONE_HEIGHT, height: BOTTOM_ACTIONS_HEIGHT }}
         >
           <button
@@ -538,7 +434,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             }}
             aria-pressed={status === 'got_it'}
             aria-label="Got it — mark this card understood"
-            className={`flex-1 max-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            className={`flex-1 max-w-[120px] md:max-w-none h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               status === 'got_it'
                 ? 'bg-emerald-600 border-emerald-500 text-on-lime'
                 : 'bg-gray-800/60 border-white/10 text-white/80 hover:bg-gray-700/70'
@@ -555,7 +451,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             }}
             aria-pressed={status === 'confused'}
             aria-label="Confused — mark this card for review"
-            className={`flex-1 max-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            className={`flex-1 max-w-[120px] md:max-w-none h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               status === 'confused'
                 ? 'bg-amber-600 border-amber-500 text-on-accent'
                 : 'bg-gray-800/60 border-white/10 text-white/80 hover:bg-gray-700/70'
@@ -572,7 +468,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             }}
             aria-pressed={isSaved}
             aria-label="Save this card for revision"
-            className={`flex-1 max-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            className={`flex-1 max-w-[120px] md:max-w-none h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               isSaved
                 ? 'bg-sky-600 border-sky-500 text-on-accent'
                 : 'bg-gray-800/60 border-white/10 text-white/80 hover:bg-gray-700/70'
