@@ -26,6 +26,8 @@ import hashlib
 import json
 import sqlite3
 
+from chunking.packing import pack_topics
+
 
 def compute_content_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -299,30 +301,29 @@ def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int
         "SELECT group_id, status, saved FROM card_progress WHERE user_id = ? AND document_id = ?",
         (user_id, document_id),
     ).fetchall()
-    progress_by_group = {row["group_id"]: {"status": row["status"], "saved": bool(row["saved"])} for row in progress_rows}
+    # Packing (chunking/packing.py) merges continuation groups and paginates the
+    # original and the simplified text separately, so cards always match what the
+    # student sees. `alias` points merged-away group ids at the group that now holds
+    # their content, so their progress, quick checks and resume position follow.
+    topics, alias = pack_topics(topics, enhancement)
+    progress_by_group = _progress_with_aliases(
+        {row["group_id"]: {"status": row["status"], "saved": bool(row["saved"])} for row in progress_rows},
+        alias,
+    )
 
     for topic in topics:
-        for card in topic.get("cards", []):
+        for card in topic["cards"] + (topic.get("simplified_cards") or []):
             progress = progress_by_group.get(card.get("group_id"), {"status": None, "saved": False})
             card["status"] = progress["status"]
             card["saved"] = progress["saved"]
 
-            enhanced = enhancement.get(card.get("group_id"))
-            if enhanced:
-                part_index = min(card["part_number"], enhanced["total_parts"]) - 1
-                card["enhanced"] = {
-                    "title": enhanced["title"],
-                    "content": enhanced["parts"][part_index],
-                    "key_terms": enhanced["key_terms"],
-                    "example": enhanced["example"],
-                    "part_number": part_index + 1,
-                    "total_parts": enhanced["total_parts"],
-                }
-            else:
-                card["enhanced"] = None
-
         questions = quick_checks.get(topic["id"])
-        topic["quick_check"] = public_quick_check(questions) if questions is not None else None
+        if questions is not None:
+            topic["quick_check"] = [
+                {**q, "group_id": alias.get(q["group_id"], q["group_id"])} for q in public_quick_check(questions)
+            ]
+        else:
+            topic["quick_check"] = None
 
     quiz_results = get_quiz_results(conn, user_id, document_id, quick_checks)
 
@@ -334,6 +335,8 @@ def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int
     last_position = (
         json.loads(position_row["last_anchor_json"]) if position_row and position_row["last_anchor_json"] else None
     )
+    if isinstance(last_position, dict) and last_position.get("group_id") in alias:
+        last_position = {**last_position, "group_id": alias[last_position["group_id"]], "part_number": 1}
 
     return {
         "id": doc["id"],
@@ -353,6 +356,20 @@ def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int
     }
 
 
+def _progress_with_aliases(progress_by_group: dict, alias: dict) -> dict:
+    """A merged group keeps its own mark; if it has none it takes the mark of a group
+    merged into it. Saved is kept if any of them was saved."""
+    result = {gid: dict(p) for gid, p in progress_by_group.items() if gid not in alias}
+    for gid, progress in progress_by_group.items():
+        target = alias.get(gid)
+        if target is None:
+            continue
+        current = result.setdefault(target, {"status": None, "saved": False})
+        current["status"] = current["status"] or progress["status"]
+        current["saved"] = current["saved"] or progress["saved"]
+    return result
+
+
 def list_documents(conn: sqlite3.Connection, user_id: int) -> list:
     docs = conn.execute(
         """
@@ -365,16 +382,7 @@ def list_documents(conn: sqlite3.Connection, user_id: int) -> list:
 
     results = []
     for doc in docs:
-        stats = conn.execute(
-            """
-            SELECT
-                SUM(CASE WHEN status = 'got_it' THEN 1 ELSE 0 END) AS understood,
-                SUM(CASE WHEN status = 'confused' THEN 1 ELSE 0 END) AS confused,
-                SUM(CASE WHEN saved = 1 THEN 1 ELSE 0 END) AS saved
-            FROM card_progress WHERE user_id = ? AND document_id = ?
-            """,
-            (user_id, doc["id"]),
-        ).fetchone()
+        card_count, stats = _packed_progress_stats(conn, user_id, doc["id"], doc["card_count"])
         quiz_stats = conn.execute(
             """
             SELECT
@@ -392,17 +400,40 @@ def list_documents(conn: sqlite3.Connection, user_id: int) -> list:
                 "layout": doc["layout"],
                 "created_at": doc["created_at"],
                 "last_studied_at": doc["last_studied_at"],
-                "card_count": doc["card_count"],
+                "card_count": card_count,
                 "topic_id": doc["topic_id"],
                 "topic_name": doc["topic_name"],
-                "understood_count": stats["understood"] or 0,
-                "confused_count": stats["confused"] or 0,
-                "saved_count": stats["saved"] or 0,
+                "understood_count": stats["understood"],
+                "confused_count": stats["confused"],
+                "saved_count": stats["saved"],
                 "quiz_answered_count": quiz_stats["answered"] or 0,
                 "quiz_correct_count": quiz_stats["correct"] or 0,
             }
         )
     return results
+
+
+def _packed_progress_stats(conn: sqlite3.Connection, user_id: int, document_id: int, stored_count: int):
+    """Card count and progress counts as the learner sees them: groups merged on
+    display (chunking/packing.py) count once, with their progress combined."""
+    rows = conn.execute(
+        "SELECT group_id, status, saved FROM card_progress WHERE user_id = ? AND document_id = ?",
+        (user_id, document_id),
+    ).fetchall()
+    progress = {row["group_id"]: {"status": row["status"], "saved": bool(row["saved"])} for row in rows}
+
+    topics = load_raw_topics(conn, document_id)
+    if topics is None:
+        card_count, alias = stored_count, {}
+    else:
+        packed, alias = pack_topics(topics)
+        card_count = len({card["group_id"] for topic in packed for card in topic["cards"]})
+    merged = _progress_with_aliases(progress, alias)
+    return card_count, {
+        "understood": sum(1 for p in merged.values() if p["status"] == "got_it"),
+        "confused": sum(1 for p in merged.values() if p["status"] == "confused"),
+        "saved": sum(1 for p in merged.values() if p["saved"]),
+    }
 
 
 def rename_document(conn: sqlite3.Connection, user_id: int, document_id: int, title: str) -> bool:
@@ -431,12 +462,33 @@ def delete_document(conn: sqlite3.Connection, user_id: int, document_id: int) ->
     return True
 
 
-def reset_progress(conn: sqlite3.Connection, user_id: int, document_id: int) -> bool:
+def reset_progress(
+    conn: sqlite3.Connection, user_id: int, document_id: int, topics=None, warnings=None
+) -> bool:
+    """Wipes the learner's progress. When `topics` is given ("start fresh" after
+    re-uploading the same file), the stored cards are replaced by the freshly
+    chunked ones, so improvements to chunking reach documents saved earlier.
+    AI simplifications and quick checks are keyed by the old card/topic ids, so
+    they are dropped along with the old cards."""
     owned = conn.execute(
         "SELECT id FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id)
     ).fetchone()
     if not owned:
         return False
+
+    if topics is not None:
+        conn.execute(
+            """
+            UPDATE document_cards
+            SET topics_json = ?, warnings_json = ?, enhancement_json = '{}', quick_checks_json = '{}'
+            WHERE document_id = ?
+            """,
+            (json.dumps(topics), json.dumps(warnings or []), document_id),
+        )
+        conn.execute(
+            "UPDATE documents SET card_count = ? WHERE id = ?",
+            (_count_logical_cards(topics), document_id),
+        )
 
     conn.execute("DELETE FROM card_progress WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute("DELETE FROM quiz_answers WHERE user_id = ? AND document_id = ?", (user_id, document_id))
@@ -708,15 +760,18 @@ def find_card_by_group_id(conn: sqlite3.Connection, document_id: int, group_id: 
     topics = load_raw_topics(conn, document_id)
     if topics is None:
         return None
+    # Groups merged into this one on display (continuation slides) count as part of
+    # it, so "explain simpler" covers everything the student sees on that card.
+    _, alias = pack_topics(topics)
     parts = [
         card
         for topic in topics
         for card in topic.get("cards", [])
-        if card.get("group_id") == group_id
+        if card.get("group_id") == group_id or alias.get(card.get("group_id")) == group_id
     ]
     if not parts:
         return None
-    parts.sort(key=lambda c: c["part_number"])
+    # stored order is document order: the group's own parts first, then merged ones
     return {"title": parts[0]["title"], "parts": parts}
 
 

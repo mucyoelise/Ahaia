@@ -27,6 +27,7 @@ import {
   FiAlertCircle,
 } from 'react-icons/fi';
 import { useAuthStore } from './store/useAuthStore';
+import { firstNameFromEmail } from './lib/displayName';
 import { useReelStore, topicColor, ChunkResponse, SavedDocumentDetail, discardPendingSync } from './store/useReelStore';
 import ReelPlayer from './components/reels/ReelPlayer';
 import ProgressSyncNotice from './components/ui/ProgressSyncNotice';
@@ -414,9 +415,12 @@ export default function HomePage() {
     const { existing, freshChunk } = duplicatePrompt;
     try {
       await discardPendingSync(existing.id);
+      // Send the freshly chunked cards so the saved copy is rebuilt with the
+      // current chunking rules, not just shown with them this once.
       await fetch(`${API_URL}/api/documents/${existing.id}/reset`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topics: freshChunk.topics, warnings: freshChunk.warnings ?? [] }),
       });
     } catch {
       // If the reset call fails, the student can still study — progress on the
@@ -495,7 +499,7 @@ export default function HomePage() {
                     {user.email.charAt(0).toUpperCase()}
                   </span>
                   <span className="text-sm text-slate-300 max-w-[120px] truncate" title={user.email}>
-                    {user.email.split('@')[0]}
+                    {firstNameFromEmail(user.email)}
                   </span>
                   <button
                     onClick={handleLogout}
@@ -546,7 +550,7 @@ export default function HomePage() {
               <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
                 Welcome back,{' '}
                 <span className="text-sky-400">
-                  {user ? user.email.split('@')[0] : 'Learner'}
+                  {firstNameFromEmail(user?.email)}
                 </span>
               </h1>
             </div>

@@ -188,7 +188,7 @@ export default function QuickCheckRound({
 
   return (
     <motion.div
-      className="absolute inset-x-0 px-6 overflow-y-auto"
+      className="absolute inset-x-0 px-6 md:px-24 overflow-y-auto"
       style={{ top: contentTop, bottom: contentBottom }}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}

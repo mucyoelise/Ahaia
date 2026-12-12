@@ -91,6 +91,12 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
   const isContinuation = !!card && card.part_number > 1;
   const continuesNext = !!card && card.part_number < card.total_parts;
   const groupId = card?.group_id || null;
+  // Whether this logical card has an AI-simplified version to switch to — checked
+  // on the topic's simplified packing, since in "Lecturer's original" mode the
+  // displayed card itself carries no simplified text.
+  const hasSimplified =
+    !!enhanced ||
+    (item.kind === 'card' && !!item.topic.simplified_cards?.some((c) => c.group_id === groupId && !!c.enhanced));
   const status = card?.status || null;
   const isSaved = card?.saved || false;
   const hasNotes = !!card?.content.some((b) => b.type === 'notes');
@@ -248,7 +254,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
         {item.kind === 'topic_intro' ? (
           <motion.div
             key={item.id}
-            className="absolute inset-x-0 flex flex-col items-center justify-center text-center px-8"
+            className="absolute inset-x-0 flex flex-col items-center justify-center text-center px-8 md:px-24"
             style={{ top: CONTENT_TOP, bottom: CONTENT_BOTTOM }}
             variants={textVariants}
             initial="hidden"
@@ -286,14 +292,14 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
           <motion.div
             key={item.id}
             ref={contentRef}
-            className={`absolute inset-x-0 px-14 ${overflowState === 'scroll' ? 'overflow-y-auto' : 'overflow-hidden'}`}
+            className={`absolute inset-x-0 px-14 md:px-16 ${overflowState === 'scroll' ? 'overflow-y-auto' : 'overflow-hidden'}`}
             style={{ top: CONTENT_TOP, bottom: CONTENT_BOTTOM }}
             variants={textVariants}
             initial="hidden"
             animate="visible"
             exit="exit"
           >
-            <div className="max-w-full">
+            <div className="max-w-full md:max-w-[45rem] md:mx-auto md:px-8">
               <div className="flex items-center gap-1.5 mb-2.5 max-w-full flex-wrap">
                 <div
                   className={`inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded-full border min-w-0 ${color.text} ${color.bg} ${color.border}`}
@@ -321,7 +327,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
                   </span>
                 )}
 
-                {enhanced && (
+                {hasSimplified && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -422,7 +428,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
                         key={idx}
                         style={{ marginLeft: `${(block.level || 0) * 1.1}rem` }}
                         className={`text-white/90 leading-relaxed [overflow-wrap:anywhere] flex gap-2 ${
-                          shrink ? 'text-sm' : 'text-base'
+                          shrink ? 'text-sm md:text-lg' : 'text-base md:text-xl'
                         }`}
                       >
                         <span className="text-white/40 shrink-0">•</span>
@@ -432,7 +438,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
                   }
 
                   return (
-                    <p key={idx} className={`text-white/90 leading-relaxed [overflow-wrap:anywhere] ${shrink ? 'text-sm' : 'text-base'}`}>
+                    <p key={idx} className={`text-white/90 leading-relaxed [overflow-wrap:anywhere] ${shrink ? 'text-sm md:text-lg' : 'text-base md:text-xl'}`}>
                       {block.text}
                     </p>
                   );
@@ -528,7 +534,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
 
       {item.kind === 'card' && (
         <div
-          className="absolute inset-x-0 flex items-center justify-center gap-2 px-3 z-10"
+          className="absolute inset-x-0 flex items-center justify-center gap-2 px-3 md:px-24 z-10"
           style={{ bottom: BOTTOM_ZONE_HEIGHT, height: BOTTOM_ACTIONS_HEIGHT }}
         >
           <button
@@ -538,7 +544,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             }}
             aria-pressed={status === 'got_it'}
             aria-label="Got it — mark this card understood"
-            className={`flex-1 max-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            className={`flex-1 max-w-[120px] md:max-w-none h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               status === 'got_it'
                 ? 'bg-emerald-600 border-emerald-500 text-on-lime'
                 : 'bg-gray-800/60 border-white/10 text-white/80 hover:bg-gray-700/70'
@@ -555,7 +561,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             }}
             aria-pressed={status === 'confused'}
             aria-label="Confused — mark this card for review"
-            className={`flex-1 max-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            className={`flex-1 max-w-[120px] md:max-w-none h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               status === 'confused'
                 ? 'bg-amber-600 border-amber-500 text-on-accent'
                 : 'bg-gray-800/60 border-white/10 text-white/80 hover:bg-gray-700/70'
@@ -572,7 +578,7 @@ const Reel: React.FC<ReelProps> = ({ item, isActive, isLast }) => {
             }}
             aria-pressed={isSaved}
             aria-label="Save this card for revision"
-            className={`flex-1 max-w-[120px] h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            className={`flex-1 max-w-[120px] md:max-w-none h-11 flex items-center justify-center gap-1.5 rounded-full text-xs font-semibold border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
               isSaved
                 ? 'bg-sky-600 border-sky-500 text-on-accent'
                 : 'bg-gray-800/60 border-white/10 text-white/80 hover:bg-gray-700/70'

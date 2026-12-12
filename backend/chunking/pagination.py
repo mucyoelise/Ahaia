@@ -1,37 +1,61 @@
-import math
+import re
 
 from .blocks import TARGET_MAX_WEIGHT, block_weight
 from .text_utils import count_words, split_sentences
 
-# How much smaller than the balanced target a trailing part can be before it gets
-# folded into the previous part instead of standing alone as an awkward leftover.
-_TINY_LAST_PART_RATIO = 0.4
-# A subheading prefers to start a fresh part once the current one is already at
-# least this full — a soft preference, not a hard rule (see _pack_units).
-_SUBHEADING_BREAK_RATIO = 0.5
+# One definition of "full": a part is filled up to max_weight (the same block_weight
+# estimate used everywhere in chunking) before a continuation part is started, so a
+# card only says "Continues on next card" when it is genuinely full.
+#
+# A part lighter than this fraction of max_weight is a sliver nobody should have to
+# swipe to: it is folded into a neighbour when that fits within _OVERFLOW_TOLERANCE,
+# otherwise whole units are moved over from the previous part to give it body.
+_TINY_PART_RATIO = 0.25
+# How far over max_weight a part may run to avoid a tiny continuation part.
+_OVERFLOW_TOLERANCE = 1.1
+# A part that is just one short line (at most this many weight units) is never left
+# on its own card, even if keeping it means running further over max_weight — the
+# player shrinks the font or scrolls rather than cut anything off.
+_SHORT_LINE_WEIGHT = 16
+# A subheading starts a fresh part only once the current part is nearly full —
+# otherwise it stays on the same screen so space isn't wasted.
+_SUBHEADING_BREAK_RATIO = 0.85
+
+# A line pointing at a visual that extraction can't carry over ("the diagram
+# below shows...", "as shown in the figure"). The visual isn't in the text, so the
+# line is kept with the text before it rather than stranded on a card of its own.
+_LEAD_IN_MAX_WORDS = 25
+_FIGURE_REF_RE = re.compile(
+    r"\b(diagram|figure|fig\.|image|picture|illustration|chart|graph|screenshot|table)s?\b"
+    r".{0,40}\b(below|bellow|above|following|shown|shows|illustrates)\b"
+    r"|\b(below|bellow|above|following|shown in)\b.{0,30}\b(diagram|figure|fig\.|image|picture|illustration|chart|graph)s?\b",
+    re.IGNORECASE,
+)
 
 
 def paginate_card(content_blocks: list, max_weight: int = TARGET_MAX_WEIGHT) -> list:
     """Splits one card's content into 1+ "continuation" parts that each fit the
     target size, honoring (in order of priority): never separate a subheading from
-    the content right after it, keep sub-bullets with their parent bullet, never
-    split mid-sentence, prefer splitting before a subheading, and no tiny leftover
-    part. Returns a list of content-block lists (one per part)."""
+    the content right after it, keep sub-bullets with their parent bullet, keep a
+    lead-in line ("...as follows:") with what it introduces, never split
+    mid-sentence, prefer splitting before a subheading, and never leave a tiny part
+    or a single short line on its own card. Returns a list of content-block lists
+    (one per part)."""
     if not content_blocks:
         return [content_blocks]
 
     units = _expand_oversized_units(_build_atomic_units(content_blocks), max_weight)
+    units = _attach_lead_ins(units)
     total_weight = sum(_unit_weight(u) for u in units)
 
-    if total_weight <= max_weight:
+    # Just over capacity: one slightly fuller card beats two half-empty ones (the
+    # player shrinks the font a step if it really doesn't fit the screen).
+    if total_weight <= max_weight * _OVERFLOW_TOLERANCE:
         return [_flatten(units)]
 
-    target_parts = math.ceil(total_weight / max_weight)
-    balanced_target = math.ceil(total_weight / target_parts)
-
-    parts = _pack_units(units, balanced_target)
-    parts = _rebalance_tiny_last_part(parts, balanced_target)
-    return [part for part in parts if part] or [content_blocks]
+    parts = _pack_units(units, max_weight)
+    parts = _fix_tiny_parts(parts, max_weight)
+    return [_flatten(part) for part in parts if part] or [content_blocks]
 
 
 def _unit_weight(unit: list) -> int:
@@ -142,7 +166,8 @@ def _split_table_block(block: dict, max_weight: int) -> list:
     return chunks if chunks else [block]
 
 
-def _pack_units(units: list, balanced_target: int) -> list:
+def _pack_units(units: list, max_weight: int) -> list:
+    """Greedily fills each part up to max_weight. Returns parts as lists of units."""
     parts: list = []
     current: list = []
     current_weight = 0
@@ -152,16 +177,16 @@ def _pack_units(units: list, balanced_target: int) -> list:
         starts_with_subheading = unit[0]["type"] == "subheading"
 
         should_break = False
-        if current and current_weight + unit_weight > balanced_target:
+        if current and current_weight + unit_weight > max_weight:
             should_break = True
-        elif current and starts_with_subheading and current_weight >= balanced_target * _SUBHEADING_BREAK_RATIO:
-            should_break = True  # prefer starting a fresh part right before a subheading
+        elif current and starts_with_subheading and current_weight >= max_weight * _SUBHEADING_BREAK_RATIO:
+            should_break = True  # part is already nearly full: start the new section fresh
 
         if should_break:
             parts.append(current)
             current, current_weight = [], 0
 
-        current.extend(unit)
+        current.append(unit)
         current_weight += unit_weight
 
     if current:
@@ -170,10 +195,91 @@ def _pack_units(units: list, balanced_target: int) -> list:
     return parts
 
 
-def _rebalance_tiny_last_part(parts: list, balanced_target: int) -> list:
-    if len(parts) < 2:
-        return parts
-    last_weight = sum(block_weight(b) for b in parts[-1])
-    if last_weight >= balanced_target * _TINY_LAST_PART_RATIO:
-        return parts
-    return parts[:-2] + [parts[-2] + parts[-1]]
+def _part_weight(part: list) -> int:
+    return sum(_unit_weight(u) for u in part)
+
+
+def _is_lead_in(block: dict) -> bool:
+    if block["type"] not in ("paragraph", "list_item"):
+        return False
+    text = block.get("text", "").strip()
+    if text.endswith(":"):
+        return True
+    # Only a short line is "just a pointer"; a long paragraph that mentions a figure
+    # in passing is real content and is paginated normally.
+    return count_words(text) <= _LEAD_IN_MAX_WORDS and bool(_FIGURE_REF_RE.search(text))
+
+
+def _attach_lead_ins(units: list) -> list:
+    """A unit ending in a lead-in line is joined to its neighbour: to the next unit
+    when it ends with a colon and something follows (it introduces that content),
+    otherwise to the previous unit (it refers to a figure that isn't in the text)."""
+    result: list = []
+    pending_intro = None
+    for index, unit in enumerate(units):
+        if pending_intro is not None:
+            unit = pending_intro + unit
+            pending_intro = None
+        last_block = unit[-1]
+        is_last = index == len(units) - 1
+        if _is_lead_in(last_block):
+            if not is_last and last_block.get("text", "").strip().endswith(":"):
+                pending_intro = unit
+                continue
+            if result and len(unit) == 1:
+                result[-1] = result[-1] + unit
+                continue
+        result.append(unit)
+    if pending_intro is not None:
+        if result:
+            result[-1] = result[-1] + pending_intro
+        else:
+            result.append(pending_intro)
+    return result
+
+
+def _is_short_line(part: list) -> bool:
+    return len(part) == 1 and _part_weight(part) <= _SHORT_LINE_WEIGHT
+
+
+def _fix_tiny_parts(parts: list, max_weight: int) -> list:
+    """No part may be a near-empty sliver: merge it into a neighbour when the result
+    still fits (within the small overflow tolerance), otherwise rebalance by moving
+    units over from the previous part; a lone short line is always merged."""
+    parts = [list(p) for p in parts]
+    min_weight = max_weight * _TINY_PART_RATIO
+    limit = max_weight * _OVERFLOW_TOLERANCE
+
+    i = 0
+    while i < len(parts) and len(parts) > 1:
+        weight = _part_weight(parts[i])
+        if weight >= min_weight:
+            i += 1
+            continue
+
+        has_prev, has_next = i > 0, i + 1 < len(parts)
+        if has_prev and _part_weight(parts[i - 1]) + weight <= limit:
+            parts[i - 1] += parts.pop(i)
+            continue
+        if has_next and weight + _part_weight(parts[i + 1]) <= limit:
+            parts[i] += parts.pop(i + 1)
+            continue
+
+        if has_prev:
+            prev, part = parts[i - 1], parts[i]
+            while len(prev) > 1 and _part_weight(part) < min_weight:
+                moved_weight = _unit_weight(prev[-1])
+                # never make the previous part lighter than this one
+                if _part_weight(prev) - moved_weight < _part_weight(part) + moved_weight:
+                    break
+                part.insert(0, prev.pop())
+
+        if _part_weight(parts[i]) < min_weight and _is_short_line(parts[i]):
+            if has_prev:
+                parts[i - 1] += parts.pop(i)
+            else:
+                parts[i] += parts.pop(i + 1)
+            continue
+        i += 1
+
+    return parts

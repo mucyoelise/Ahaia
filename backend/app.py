@@ -909,8 +909,16 @@ def delete_my_document(user, document_id):
 @app.route("/api/documents/<int:document_id>/reset", methods=["POST"])
 @require_user
 def reset_my_document(user, document_id):
+    # Optional body {"topics": [...], "warnings": [...]}: "start fresh" on a re-upload
+    # sends the newly chunked cards so the saved document is rebuilt from them.
+    payload = request.get_json(silent=True) or {}
+    topics = payload.get("topics")
+    if topics is not None and (not isinstance(topics, list) or not topics):
+        return _document_error_response("invalid_topics", "Topics must be a non-empty list.", 400)
+    warnings = payload.get("warnings") if isinstance(payload.get("warnings"), list) else []
+
     conn = sqlite3.connect(DB_PATH)
-    ok = docstore.reset_progress(conn, user["id"], document_id)
+    ok = docstore.reset_progress(conn, user["id"], document_id, topics=topics, warnings=warnings)
     conn.close()
     if not ok:
         return _document_error_response("not_found", "Document not found.", 404)

@@ -195,6 +195,37 @@ def test_reset_clears_progress_and_position_for_a_duplicate_start_fresh(client):
     assert all(card["status"] is None for topic in detail["topics"] for card in topic["cards"])
 
 
+def test_start_fresh_with_new_cards_replaces_the_stored_cards(client):
+    token = _register(client, "student4b@example.com")
+    document_id = _save_document(client, token, content_hash="rechunk-hash").get_json()["document"]["id"]
+
+    new_topics = [{
+        "id": "topic-1", "title": "Rechunked", "order": 1,
+        "cards": [{
+            "id": "card-1", "topic_id": "topic-1", "title": "Software Paradigms", "order": 1,
+            "content": [{"type": "paragraph", "text": "Merged content."}], "source": {},
+            "word_count": 2, "estimated_read_seconds": 5, "title_source": "slide_title",
+            "part_number": 1, "total_parts": 1, "group_id": "card-group-1",
+        }],
+    }]
+    response = client.post(
+        f"/api/documents/{document_id}/reset", json={"topics": new_topics}, headers=_auth(token)
+    )
+    assert response.status_code == 200
+
+    detail = client.get(f"/api/documents/{document_id}", headers=_auth(token)).get_json()
+    assert [t["title"] for t in detail["topics"]] == ["Rechunked"]
+    assert detail["topics"][0]["cards"][0]["title"] == "Software Paradigms"
+    assert detail["card_count"] == 1
+
+
+def test_reset_rejects_invalid_topics(client):
+    token = _register(client, "student4c@example.com")
+    document_id = _save_document(client, token, content_hash="bad-topics").get_json()["document"]["id"]
+    response = client.post(f"/api/documents/{document_id}/reset", json={"topics": "nope"}, headers=_auth(token))
+    assert response.status_code == 400
+
+
 # ---------------------------------------------------------------------------
 # Progress per group_id (shared across continuation parts)
 # ---------------------------------------------------------------------------
@@ -420,3 +451,46 @@ def test_list_documents_includes_progress_counts(client):
     assert listed["understood_count"] == 1
     assert listed["confused_count"] == 1
     assert listed["saved_count"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Old saved documents are re-packed on display (chunking/packing.py)
+# ---------------------------------------------------------------------------
+
+
+def test_old_saved_document_with_cont_group_is_repacked_on_read(client):
+    from tests.test_packing import _old_enhancement, _old_software_evolution_topic
+    import documents_store as docstore
+
+    token = _register(client, "repack@example.com")
+    topic = _old_software_evolution_topic()
+    response = client.post(
+        "/api/documents",
+        json={"title": "SE", "source_type": "pptx", "layout": "slides", "content_hash": "old-se",
+              "topics": [topic], "warnings": []},
+        headers=_auth(token),
+    )
+    document_id = response.get_json()["document"]["id"]
+
+    # progress, AI text and the resume position all point at the old "CONT..." group
+    client.patch(f"/api/documents/{document_id}/progress",
+                 json={"group_id": "card-group-9", "saved": True}, headers=_auth(token))
+    client.patch(f"/api/documents/{document_id}/position",
+                 json={"last_card_index": 3, "position": {"kind": "card", "group_id": "card-group-9", "part_number": 2}},
+                 headers=_auth(token))
+    conn = sqlite3.connect(flask_app_module.DB_PATH)
+    docstore.save_enhancement_state(conn, document_id, _old_enhancement(),
+                                    {"topic-1": [{"question": "Q?", "options": ["a", "b"], "answer_index": 0,
+                                                  "explanation": "e", "group_id": "card-group-9"}]})
+    conn.close()
+
+    detail = client.get(f"/api/documents/{document_id}", headers=_auth(token)).get_json()
+    topic_out = detail["topics"][0]
+
+    assert len(topic_out["simplified_cards"]) == 1
+    assert topic_out["simplified_cards"][0]["title"] == "SOFTWARE EVOLUTION"
+    assert topic_out["simplified_cards"][0]["saved"] is True
+    assert {c["group_id"] for c in topic_out["cards"]} == {"card-group-8"}
+    assert topic_out["quick_check"][0]["group_id"] == "card-group-8"
+    assert detail["last_position"] is not None
+    assert detail["last_position"]["group_id"] == "card-group-8"

@@ -427,7 +427,7 @@ const ReelPlayer: React.FC = () => {
     >
       {/* Reel Container with click/touch interaction */}
       <div
-        className="relative w-full h-full max-w-md mx-auto bg-canvas overflow-hidden"
+        className="relative w-full h-full max-w-lg md:max-w-[53rem] mx-auto bg-canvas overflow-hidden"
         onClick={handleInteraction}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
@@ -517,7 +517,7 @@ const ReelPlayer: React.FC = () => {
                 Nothing else is ever positioned inside this zone, and card content
                 (Reel.tsx) starts exactly below it (HEADER_ZONE_HEIGHT). */}
             <div
-              className="absolute top-0 inset-x-0 z-20 flex flex-col justify-center gap-2 px-4 bg-canvas/90 backdrop-blur-sm"
+              className="absolute top-0 inset-x-0 z-20 flex flex-col justify-center gap-2 px-4 md:px-16 bg-canvas/90 backdrop-blur-sm"
               style={{ height: HEADER_ZONE_HEIGHT }}
             >
               {useSegmentedBar ? (

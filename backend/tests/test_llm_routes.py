@@ -195,7 +195,10 @@ def test_enhancement_job_updates_document_and_is_cached(client):
     assert status == {"status": "done", "total_topics": 1, "completed_topics": 1}
 
     detail = client.get(f"/api/documents/{document_id}", headers={"Authorization": f"Bearer {token}"}).get_json()
-    card = detail["topics"][0]["cards"][0]
+    # The simplified text is packed into its own cards; the original cards stay as
+    # they were (shown when the learner switches to the lecturer's original).
+    assert detail["topics"][0]["cards"][0]["enhanced"] is None
+    card = detail["topics"][0]["simplified_cards"][0]
     assert card["enhanced"]["title"] == "Organelles"
     assert card["enhanced"]["key_terms"] == [{"term": "mitochondria", "definition": "makes energy"}]
     assert detail["topics"][0]["quick_check"][0]["question"] == "What do mitochondria do?"

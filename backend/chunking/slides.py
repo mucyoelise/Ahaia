@@ -1,13 +1,13 @@
 import re
 
 from .blocks import content_block, derive_fallback_title
+from .continuation import normalize_title, split_continuation
 
 _NOISE_TITLE_RE = re.compile(
     r"^(thank you!?|thanks!?|questions\??|any questions\??|q\s*&\s*a|agenda|outline|"
     r"table of contents|contents)$",
     re.IGNORECASE,
 )
-_CONT_SUFFIX_RE = re.compile(r"\s*\((cont\.?|continued)\)\s*$", re.IGNORECASE)
 
 
 def chunk_slides(extracted: dict) -> list:
@@ -87,24 +87,23 @@ def _is_noise_title(title: str) -> bool:
     return bool(_NOISE_TITLE_RE.match(title.strip()))
 
 
-def _normalize_title(title: str) -> str:
-    return _CONT_SUFFIX_RE.sub("", title).strip().lower()
-
-
 def _merge_continued_slides(items: list) -> list:
-    # Always merge same-titled consecutive slides, regardless of the combined size —
-    # pagination (chunking/pagination.py) splits the result back into screen-sized
-    # continuation parts afterward, so there's no need for a size cap here.
+    # A continuation slide ("CONT...", "Topic (cont.)", or simply the same title on
+    # the next slide) is merged into the previous card, whatever the combined size.
+    # Pagination (chunking/pagination.py) then decides, with its single definition
+    # of "full", whether the merged content fits on one card or needs a continuation
+    # part — so a continuation card only appears when the previous card is full, and
+    # it always carries the previous card's title, never a bare "CONT...".
     merged: list = []
     for item in items:
-        if (
-            item["kind"] == "card"
-            and merged
-            and merged[-1]["kind"] == "card"
-            and merged[-1]["_last_slide"] == item["location"]["slide"] - 1
-            and _normalize_title(merged[-1]["title"]) == _normalize_title(item["title"])
-        ):
-            previous = merged[-1]
+        if item["kind"] != "card":
+            merged.append(item)
+            continue
+
+        base_title, is_marked = split_continuation(item["title"])
+        previous = merged[-1] if merged and merged[-1]["kind"] == "card" else None
+
+        if previous is not None and _continues(previous, item, base_title, is_marked):
             previous["content"] = previous["content"] + item["content"]
             previous["_last_slide"] = item["location"]["slide"]
             if item["notes"]:
@@ -112,8 +111,26 @@ def _merge_continued_slides(items: list) -> list:
                     f"{previous['notes']}\n\n{item['notes']}" if previous["notes"] else item["notes"]
                 )
             continue
+
+        if is_marked:
+            # Nothing to continue from: never show the marker itself as a title.
+            if base_title:
+                item["title"] = base_title
+            else:
+                item["title"] = derive_fallback_title(item["content"]) or f"Slide {item['location']['slide']}"
+                item["title_source"] = "generated_fallback"
         merged.append(item)
     return merged
+
+
+def _continues(previous: dict, item: dict, base_title: str, is_marked: bool) -> bool:
+    if is_marked and not base_title:
+        return True  # bare "CONT..." always continues the card right before it
+    if normalize_title(previous["title"]) != normalize_title(base_title):
+        return False
+    # "Topic (cont.)" is explicit; a repeated plain title only counts when the
+    # slides are consecutive (the same title much later is likely a recap).
+    return is_marked or previous["_last_slide"] == item["location"]["slide"] - 1
 
 
 def _assign_topics(items: list, document_title: str) -> list:

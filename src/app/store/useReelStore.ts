@@ -133,6 +133,10 @@ export interface Topic {
   title: string;
   order: number;
   cards: StudyCard[];
+  // The same content packed from the AI-simplified text (server-side, same card
+  // capacity as `cards`), or null when nothing in the topic has been simplified.
+  // Simplified mode plays these; the lecturer's original plays `cards`.
+  simplified_cards?: StudyCard[] | null;
   quick_check?: QuickCheckQuestion[] | null;
 }
 
@@ -216,7 +220,32 @@ export function topicColor(topicIndex: number) {
   return TOPIC_COLOR_CLASSES[topicIndex % TOPIC_COLOR_CLASSES.length];
 }
 
-function buildPlaybackItems(topics: Topic[]): PlaybackItem[] {
+// Simplified mode as currently set; builders default to it so every rebuild shows
+// the card list that matches what the learner has chosen to see.
+function currentSimplifiedMode(): boolean {
+  return useReelStore.getState().simplifiedMode;
+}
+
+// Each topic with `cards` set to the list that is actually displayed.
+function displayTopics(topics: Topic[], simplified: boolean): Topic[] {
+  return topics.map((topic) =>
+    simplified && topic.simplified_cards && topic.simplified_cards.length > 0
+      ? { ...topic, cards: topic.simplified_cards }
+      : topic
+  );
+}
+
+// Applies a change to every card of a topic, in both packings.
+function mapTopicCards(topic: Topic, fn: (card: StudyCard) => StudyCard): Topic {
+  return {
+    ...topic,
+    cards: topic.cards.map(fn),
+    simplified_cards: topic.simplified_cards ? topic.simplified_cards.map(fn) : topic.simplified_cards,
+  };
+}
+
+function buildPlaybackItems(allTopics: Topic[], simplified: boolean = currentSimplifiedMode()): PlaybackItem[] {
+  const topics = displayTopics(allTopics, simplified);
   const items: PlaybackItem[] = [];
   topics.forEach((topic, topicIndex) => {
     items.push({ kind: 'topic_intro', id: `intro-${topic.id}`, topic, topicIndex, totalTopics: topics.length });
@@ -259,7 +288,12 @@ export function topicsWithMissedQuestions(topics: Topic[], quizResults: QuizResu
 // is marked Confused or Saved, in document order, and after each topic's cards its
 // missed quick-check questions again. `missedQuizTopics` is fixed when Review
 // starts, so answering one correctly doesn't pull the screen out from under them.
-function buildReviewItems(topics: Topic[], missedQuizTopics: string[] = []): PlaybackItem[] {
+function buildReviewItems(
+  allTopics: Topic[],
+  missedQuizTopics: string[] = [],
+  simplified: boolean = currentSimplifiedMode()
+): PlaybackItem[] {
+  const topics = displayTopics(allTopics, simplified);
   const qualifyingGroups = new Set<string>();
   topics.forEach((topic) => {
     topic.cards.forEach((card) => {
@@ -290,14 +324,13 @@ function buildReviewItems(topics: Topic[], missedQuizTopics: string[] = []): Pla
 }
 
 function withEmptyProgress(topics: Topic[]): Topic[] {
-  return topics.map((topic) => ({
-    ...topic,
-    cards: topic.cards.map((card) => ({
+  return topics.map((topic) =>
+    mapTopicCards(topic, (card) => ({
       ...card,
       status: card.status ?? null,
       saved: card.saved ?? false,
-    })),
-  }));
+    }))
+  );
 }
 
 function countLogicalCards(topics: Topic[], predicate: (card: StudyCard) => boolean): number {
@@ -384,13 +417,12 @@ function pendingCardProgress(documentId: number) {
 
 function overlayProgress(topics: Topic[], progress: Map<string, { status: CardStatus; saved: boolean }>): Topic[] {
   if (progress.size === 0) return topics;
-  return topics.map((topic) => ({
-    ...topic,
-    cards: topic.cards.map((card) => {
+  return topics.map((topic) =>
+    mapTopicCards(topic, (card) => {
       const local = progress.get(card.group_id);
       return local ? { ...card, status: local.status, saved: local.saved } : card;
-    }),
-  }));
+    })
+  );
 }
 
 function queueProgressSync(documentId: number | null, topics: Topic[], groupId: string) {
@@ -446,8 +478,32 @@ function resolvePositionIndex(items: PlaybackItem[], anchor: PositionAnchor | nu
         : item.kind !== 'card' && item.kind === anchor.kind && anchorTopicId(item) === anchor.topic_id
     );
     if (index >= 0) return index;
+    if (anchor.kind === 'card') {
+      // Packing changed (simplified vs original, or re-packed document): the same
+      // logical card, at the nearest part that still exists.
+      const parts = items
+        .map((item, i) => ({ item, i }))
+        .filter(({ item }) => item.kind === 'card' && item.card.group_id === anchor.group_id);
+      if (parts.length > 0) return parts[Math.min(anchor.part_number, parts.length) - 1].i;
+    }
   }
   return Math.min(Math.max(0, fallbackIndex), Math.max(0, items.length - 1));
+}
+
+function withSimplifiedMode(state: ReelStore, simplifiedMode: boolean) {
+  if (state.topics.length === 0) return { simplifiedMode };
+  const playbackItems = buildPlaybackItems(state.topics, simplifiedMode);
+  const reviewPlaybackItems = state.reviewMode
+    ? buildReviewItems(state.topics, state.reviewQuizTopics, simplifiedMode)
+    : state.reviewPlaybackItems;
+  const activeItems = state.reviewMode ? state.reviewPlaybackItems : state.playbackItems;
+  const anchor = positionAnchor(activeItems[state.currentIndex]);
+  const currentIndex = resolvePositionIndex(
+    state.reviewMode ? reviewPlaybackItems : playbackItems,
+    anchor,
+    state.currentIndex
+  );
+  return { simplifiedMode, playbackItems, reviewPlaybackItems, currentIndex };
 }
 
 // Last position actually sent, so closing the player right after the debounced
@@ -810,10 +866,9 @@ export const useReelStore = create<ReelStore>()(
       // The UI updates immediately; syncing to the server happens in the background.
       setCardStatus: (groupId, status) => {
         set((state) => {
-          const topics = state.topics.map((topic) => ({
-            ...topic,
-            cards: topic.cards.map((card) => (card.group_id === groupId ? { ...card, status } : card)),
-          }));
+          const topics = state.topics.map((topic) =>
+            mapTopicCards(topic, (card) => (card.group_id === groupId ? { ...card, status } : card))
+          );
           return {
             topics,
             playbackItems: buildPlaybackItems(topics),
@@ -825,10 +880,9 @@ export const useReelStore = create<ReelStore>()(
 
       toggleCardSaved: (groupId) => {
         set((state) => {
-          const topics = state.topics.map((topic) => ({
-            ...topic,
-            cards: topic.cards.map((card) => (card.group_id === groupId ? { ...card, saved: !card.saved } : card)),
-          }));
+          const topics = state.topics.map((topic) =>
+            mapTopicCards(topic, (card) => (card.group_id === groupId ? { ...card, saved: !card.saved } : card))
+          );
           return {
             topics,
             playbackItems: buildPlaybackItems(topics),
@@ -867,8 +921,11 @@ export const useReelStore = create<ReelStore>()(
         }
         set({ sessionAiConsent: true });
       },
-      setSimplifiedMode: (value) => set({ simplifiedMode: value }),
-      toggleSimplifiedMode: () => set((state) => ({ simplifiedMode: !state.simplifiedMode })),
+      // Switching between simplified and original changes which packing is played
+      // (they can have different card counts), so the list is rebuilt and the
+      // learner stays on the same logical card.
+      setSimplifiedMode: (value) => set((state) => withSimplifiedMode(state, value)),
+      toggleSimplifiedMode: () => set((state) => withSimplifiedMode(state, !state.simplifiedMode)),
       setEnhancementStatus: (status) => set({ enhancementStatus: status }),
 
       // Merges freshly-polled topics (with any newly-arrived AI enhancement) into

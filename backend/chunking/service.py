@@ -3,6 +3,7 @@ from extraction.errors import ExtractionError
 
 from .blocks import card_word_count, dedupe_card_content, derive_fallback_title, detect_subheadings
 from .documents import chunk_document_blocks
+from .packing import drop_identical_neighbours, renumber_parts
 from .pagination import paginate_card
 from .slides import chunk_slides
 from .text_utils import estimate_read_seconds, is_readable_text
@@ -108,6 +109,8 @@ def _finalize_topics(raw_topics: list) -> list:
                     }
                 )
 
+        # Safety net: never two consecutive cards with the same body text.
+        cards_out = renumber_parts(drop_identical_neighbours(cards_out))
         topics_out.append(
             {"id": topic_id, "title": raw_topic["title"], "order": topic_index, "cards": cards_out}
         )
