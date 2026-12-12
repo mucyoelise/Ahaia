@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { useAuthStore } from './useAuthStore';
+import { CardSection, cardGroupIds, displayTopics } from './mergedCards';
 import { createProgressSyncQueue, SendResult, SyncPayload } from './progressSync';
 
 // Mirrors the backend's /api/documents/chunk and /api/documents/:id responses
@@ -18,8 +19,14 @@ export interface CardContentBlock {
 
 export type CardStatus = 'got_it' | 'confused' | null;
 
+export interface ExplainTarget {
+  groupId: string;
+  title: string;
+}
+
 export interface ExplainLevel {
   level: 1 | 2;
+  groupId: string;
   simple_explanation: string;
   analogy: string | null;
   main_idea: string;
@@ -32,8 +39,8 @@ export type ExplainConsentPrompt = 'never_asked' | 'declined' | 'logged_out';
 
 export interface ExplainSheetState {
   open: boolean;
-  groupId: string | null;
-  cardTitle: string | null;
+  // What to explain: one card, or each section of a merged card.
+  targets: ExplainTarget[];
   loading: boolean;
   error: string | null;
   levels: ExplainLevel[];
@@ -44,8 +51,7 @@ export interface ExplainSheetState {
 
 const CLOSED_EXPLAIN_SHEET: ExplainSheetState = {
   open: false,
-  groupId: null,
-  cardTitle: null,
+  targets: [],
   loading: false,
   error: null,
   levels: [],
@@ -97,6 +103,8 @@ export interface StudyCard {
   status: CardStatus;
   saved: boolean;
   enhanced?: EnhancedCard | null;
+  // Only on a card made of several small ones (built for display, see mergedCards.ts).
+  sections?: CardSection[];
 }
 
 // What the browser gets before answering: no correct answer, no explanation.
@@ -137,6 +145,9 @@ export interface Topic {
   // capacity as `cards`), or null when nothing in the topic has been simplified.
   // Simplified mode plays these; the lecturer's original plays `cards`.
   simplified_cards?: StudyCard[] | null;
+  // Small neighbouring cards to show as one, as lists of group ids, for each of the
+  // two card lists above.
+  card_merges?: { cards: string[][]; simplified_cards: string[][] };
   quick_check?: QuickCheckQuestion[] | null;
 }
 
@@ -224,15 +235,6 @@ export function topicColor(topicIndex: number) {
 // the card list that matches what the learner has chosen to see.
 function currentSimplifiedMode(): boolean {
   return useReelStore.getState().simplifiedMode;
-}
-
-// Each topic with `cards` set to the list that is actually displayed.
-function displayTopics(topics: Topic[], simplified: boolean): Topic[] {
-  return topics.map((topic) =>
-    simplified && topic.simplified_cards && topic.simplified_cards.length > 0
-      ? { ...topic, cards: topic.simplified_cards }
-      : topic
-  );
 }
 
 // Applies a change to every card of a topic, in both packings.
@@ -333,7 +335,8 @@ function withEmptyProgress(topics: Topic[]): Topic[] {
   );
 }
 
-function countLogicalCards(topics: Topic[], predicate: (card: StudyCard) => boolean): number {
+// Pass displayTopics() to count cards the way the learner sees them.
+export function countLogicalCards(topics: Topic[], predicate: (card: StudyCard) => boolean): number {
   const seen = new Set<string>();
   topics.forEach((topic) =>
     topic.cards.forEach((card) => {
@@ -474,7 +477,7 @@ function resolvePositionIndex(items: PlaybackItem[], anchor: PositionAnchor | nu
   if (anchor) {
     const index = items.findIndex((item) =>
       anchor.kind === 'card'
-        ? item.kind === 'card' && item.card.group_id === anchor.group_id && item.card.part_number === anchor.part_number
+        ? item.kind === 'card' && cardGroupIds(item.card).includes(anchor.group_id) && item.card.part_number === anchor.part_number
         : item.kind !== 'card' && item.kind === anchor.kind && anchorTopicId(item) === anchor.topic_id
     );
     if (index >= 0) return index;
@@ -483,7 +486,7 @@ function resolvePositionIndex(items: PlaybackItem[], anchor: PositionAnchor | nu
       // logical card, at the nearest part that still exists.
       const parts = items
         .map((item, i) => ({ item, i }))
-        .filter(({ item }) => item.kind === 'card' && item.card.group_id === anchor.group_id);
+        .filter(({ item }) => item.kind === 'card' && cardGroupIds(item.card).includes(anchor.group_id));
       if (parts.length > 0) return parts[Math.min(anchor.part_number, parts.length) - 1].i;
     }
   }
@@ -599,8 +602,9 @@ interface ReelStore {
   markNavHintSeen: () => void;
   openNotesSheet: () => void;
   closeNotesSheet: () => void;
-  setCardStatus: (groupId: string, status: CardStatus) => void;
-  toggleCardSaved: (groupId: string) => void;
+  // All sections of a merged card are marked together, each under its own id.
+  setCardStatus: (groupIds: string[], status: CardStatus) => void;
+  setCardSaved: (groupIds: string[], saved: boolean) => void;
   enterReviewMode: () => void;
   exitReviewMode: () => void;
   activeItems: () => PlaybackItem[];
@@ -620,7 +624,7 @@ interface ReelStore {
   reportQuizQuestion: (topicId: string, questionIndex: number, reason: string | null) => Promise<boolean>;
   jumpToCardByGroupId: (groupId: string) => void;
 
-  openExplainSheet: (groupId: string, cardTitle: string) => void;
+  openExplainSheet: (targets: ExplainTarget[]) => void;
   closeExplainSheet: () => void;
   setExplainSheetLoading: (loading: boolean) => void;
   setExplainSheetError: (error: string | null) => void;
@@ -864,10 +868,10 @@ export const useReelStore = create<ReelStore>()(
       // Status/saved apply to the whole logical card (group_id) — every continuation
       // part shares one status, so a change here touches all of them at once.
       // The UI updates immediately; syncing to the server happens in the background.
-      setCardStatus: (groupId, status) => {
+      setCardStatus: (groupIds, status) => {
         set((state) => {
           const topics = state.topics.map((topic) =>
-            mapTopicCards(topic, (card) => (card.group_id === groupId ? { ...card, status } : card))
+            mapTopicCards(topic, (card) => (groupIds.includes(card.group_id) ? { ...card, status } : card))
           );
           return {
             topics,
@@ -875,13 +879,13 @@ export const useReelStore = create<ReelStore>()(
             reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics, state.reviewQuizTopics) : state.reviewPlaybackItems,
           };
         });
-        queueProgressSync(get().documentId, get().topics, groupId);
+        groupIds.forEach((groupId) => queueProgressSync(get().documentId, get().topics, groupId));
       },
 
-      toggleCardSaved: (groupId) => {
+      setCardSaved: (groupIds, saved) => {
         set((state) => {
           const topics = state.topics.map((topic) =>
-            mapTopicCards(topic, (card) => (card.group_id === groupId ? { ...card, saved: !card.saved } : card))
+            mapTopicCards(topic, (card) => (groupIds.includes(card.group_id) ? { ...card, saved } : card))
           );
           return {
             topics,
@@ -889,7 +893,7 @@ export const useReelStore = create<ReelStore>()(
             reviewPlaybackItems: state.reviewMode ? buildReviewItems(topics, state.reviewQuizTopics) : state.reviewPlaybackItems,
           };
         });
-        queueProgressSync(get().documentId, get().topics, groupId);
+        groupIds.forEach((groupId) => queueProgressSync(get().documentId, get().topics, groupId));
       },
 
       enterReviewMode: () => {
@@ -1017,21 +1021,21 @@ export const useReelStore = create<ReelStore>()(
 
       jumpToCardByGroupId: (groupId) => {
         const { playbackItems } = get();
-        const index = playbackItems.findIndex((item) => item.kind === 'card' && item.card.group_id === groupId);
+        const index = playbackItems.findIndex((item) => item.kind === 'card' && cardGroupIds(item.card).includes(groupId));
         if (index >= 0) {
           set({ currentIndex: index, reviewMode: false, finished: false });
         }
       },
 
-      openExplainSheet: (groupId, cardTitle) => {
-        set({ explainSheet: { ...CLOSED_EXPLAIN_SHEET, open: true, groupId, cardTitle, loading: true } });
+      openExplainSheet: (targets) => {
+        set({ explainSheet: { ...CLOSED_EXPLAIN_SHEET, open: true, targets, loading: true } });
       },
       closeExplainSheet: () => set({ explainSheet: CLOSED_EXPLAIN_SHEET }),
       setExplainSheetLoading: (loading) => set((state) => ({ explainSheet: { ...state.explainSheet, loading } })),
       setExplainSheetError: (error) => set((state) => ({ explainSheet: { ...state.explainSheet, error, loading: false } })),
       addExplainLevel: (level) =>
         set((state) => ({
-          explainSheet: { ...state.explainSheet, levels: [...state.explainSheet.levels, level], loading: false, error: null },
+          explainSheet: { ...state.explainSheet, levels: [...state.explainSheet.levels, level], error: null },
         })),
       setExplainConsentPrompt: (prompt) =>
         set((state) => ({ explainSheet: { ...state.explainSheet, consentPrompt: prompt, loading: false, error: null, notNow: false } })),

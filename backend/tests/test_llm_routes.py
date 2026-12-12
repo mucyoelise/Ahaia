@@ -13,6 +13,7 @@ os.environ["DB_PATH"] = _tmp_db_path
 
 import app as flask_app_module  # noqa: E402
 from llm import jobs as jobs_module  # noqa: E402
+from tests.ai_fakes import answer_check, is_answer_check  # noqa: E402
 
 flask_app_module.app.config["TESTING"] = True
 
@@ -159,6 +160,10 @@ class _FakeJobProvider:
 
     def complete_json(self, system_prompt, user_prompt):
         self.calls += 1
+        if is_answer_check(system_prompt):
+            return answer_check(user_prompt, [
+                {"question": "What do mitochondria do?", "options": ["Make energy", "Store water"], "correct_index": 0}
+            ])
         return json.dumps(
             {
                 "cards": [

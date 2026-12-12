@@ -29,6 +29,7 @@ import {
 import { useAuthStore } from './store/useAuthStore';
 import { firstNameFromEmail } from './lib/displayName';
 import { useReelStore, topicColor, ChunkResponse, SavedDocumentDetail, discardPendingSync } from './store/useReelStore';
+import { displayTopics } from './store/mergedCards';
 import ReelPlayer from './components/reels/ReelPlayer';
 import ProgressSyncNotice from './components/ui/ProgressSyncNotice';
 import PursuingTopics from './components/topics/PursuingTopics';
@@ -49,6 +50,8 @@ interface TopicMastery {
 interface UserAttempt {
   id: number;
   is_correct: boolean;
+  // Its topic no longer exists: counts in the totals, but isn't listed.
+  topic_removed: boolean;
   time_spent_ms: number;
   created_at: string;
   topic_name: string | null;
@@ -61,7 +64,8 @@ export default function HomePage() {
   const {
     inputContent,
     setInputContent,
-    topics: studyTopics,
+    topics: savedTopics,
+    simplifiedMode,
     warnings: chunkWarnings,
     isPlayerOpen,
     aiAvailable,
@@ -191,6 +195,9 @@ export default function HomePage() {
     setPendingEnhanceDocumentId(null);
   };
 
+  // The cards as the player will show them (small neighbouring ones merged).
+  const studyTopics = useMemo(() => displayTopics(savedTopics, simplifiedMode), [savedTopics, simplifiedMode]);
+
   const totalCardCount = useMemo(
     () => studyTopics.reduce((sum, t) => sum + t.cards.length, 0),
     [studyTopics]
@@ -268,6 +275,8 @@ export default function HomePage() {
       totalTimeMinutes: Math.round(totalTimeSeconds / 60),
     };
   }, [attempts]);
+
+  const recentAttempts = attempts.filter((a) => !a.topic_removed).slice(0, 5);
 
   // Weekly study frequency distribution (last 7 days)
   const weeklyFrequency = useMemo(() => {
@@ -558,7 +567,7 @@ export default function HomePage() {
             {/* Quick Actions Bar */}
             <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
               <Link
-                href="/quizzes"
+                href="/quizzes?start=daily"
                 className="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-on-accent font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition-all hover:scale-105 active:scale-95"
               >
                 <FiPlay className="w-4 h-4 fill-on-accent" />
@@ -985,13 +994,13 @@ export default function HomePage() {
           </div>
 
           <div className="rounded-2xl bg-panel/80 border border-slate-800 overflow-hidden shadow-xl">
-            {attempts.length === 0 ? (
+            {recentAttempts.length === 0 ? (
               <div className="p-8 text-center text-slate-400 text-xs">
                 No recent attempts logged yet. Start a quiz to track your question-by-question mastery!
               </div>
             ) : (
               <div className="divide-y divide-slate-800/80">
-                {attempts.slice(0, 5).map((att) => (
+                {recentAttempts.map((att) => (
                   <div key={att.id} className="p-4 flex items-center justify-between gap-4 hover:bg-slate-800/20 transition-colors">
                     <div className="flex items-center gap-3 min-w-0">
                       <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${

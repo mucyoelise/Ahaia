@@ -10,6 +10,8 @@ Removing a topic from the list never touches attempt history or documents.
 
 import sqlite3
 
+import quiz_bank
+
 STATES = ("active", "paused", "completed")
 UPDATABLE_FIELDS = ("state", "pinned", "goal_mastery", "target_date", "position")
 MAX_TOPIC_NAME_LENGTH = 80
@@ -158,5 +160,7 @@ def set_document_topic(conn: sqlite3.Connection, user_id: int, document_id: int,
     cursor = conn.execute(
         "UPDATE documents SET topic_id = ? WHERE id = ? AND user_id = ?", (topic_id, document_id, user_id)
     )
+    if cursor.rowcount:
+        quiz_bank.sync_document(conn, document_id)  # its questions move to that topic
     conn.commit()
     return cursor.rowcount > 0

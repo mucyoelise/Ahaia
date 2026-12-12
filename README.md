@@ -21,7 +21,7 @@ python -m venv .venv
 .venv\Scripts\activate          # Windows  (macOS/Linux: source .venv/bin/activate)
 pip install -r requirements.txt
 copy .env.example .env          # macOS/Linux: cp .env.example .env  — all values may stay blank
-python seed.py                  # demo quiz topics/questions + demo accounts (safe to re-run)
+python seed.py                  # demo accounts (safe to re-run)
 python app.py                   # http://localhost:5000
 ```
 

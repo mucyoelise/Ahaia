@@ -48,11 +48,64 @@ Return a JSON object with exactly this shape:
 
 Include exactly one entry in "cards" for every card index listed above.
 
-Quick-check questions — include 2 to 3. Each one must:
-- Be answerable using only the cards above.
+{question_rules}"""
+
+_QUESTION_RULES = """Quick-check questions — {amount}. Each one must:
+- Be answerable using only the one card it is about (its card_index), without the other cards.
+- Cover a different point from the other questions. Spread them over different cards.
 - Ask about one specific fact, definition, number, name, or cause-effect relationship that the content directly states — NOT a vague question like "Why is X important?" or "What is the significance of X?", where several options could all be partially true.
+- Stand on its own: the student sees no card numbers, so never write "Card 3", "the cards" or "as mentioned above" in a question, option or explanation, and don't ask what is or isn't "listed" or "mentioned".
+- Be about the subject itself, never about running the course (marks, exam dates, chapter lists, lecturer details).
 - Have exactly ONE option that is fully correct, and every other option must be clearly and unambiguously wrong according to the content (not just "less complete" or "less important"). If you cannot make every wrong option clearly false, make the question narrower and specific, or leave it out.
 - Set "other_options_are_clearly_wrong" to true only if you have checked this and it's actually true for that question. If you are not sure, set it to false — a question with it set to false will be discarded, so only mark true when you're confident."""
+
+NO_QUESTIONS_RULE = 'Return an empty list for "quick_check".'
+
+
+def question_rules(amount: str) -> str:
+    return _QUESTION_RULES.format(amount=amount)
+
+
+QUESTIONS_SYSTEM_PROMPT = """You write multiple-choice questions that check whether a first-year university student understood their lecture material.
+Use ONLY information found in the cards you are given. Never add facts, numbers, names, dates, or claims that are not there.
+Write in the same language as the source content.
+Respond with ONLY valid JSON matching the schema in the user message. No markdown, no commentary, no code fences."""
+
+QUESTIONS_USER_PROMPT_TEMPLATE = """Topic: {topic_title}
+
+Here are the cards in this topic.
+
+{cards_block}
+
+These questions already exist. Do not repeat or rephrase them:
+{existing}
+
+Return a JSON object with exactly this shape:
+{{
+  "quick_check": [
+    {{
+      "question": "<string>",
+      "options": ["<string>", "<string>", "<string>", "<string>"],
+      "correct_index": <integer, 0-based index into options>,
+      "explanation": "<one-sentence string explaining the correct answer>",
+      "card_index": <integer, the card index above that this question is about>,
+      "other_options_are_clearly_wrong": <true or false — see rules below>
+    }}
+  ]
+}}
+
+{question_rules}"""
+
+# The independent answer check: the marked answer is deliberately not in the prompt.
+VERIFY_SYSTEM_PROMPT = """You answer multiple-choice questions using ONLY the source text given with each question, never your own knowledge.
+If the source text does not settle the question, or more than one option could be right, answer null.
+Respond with ONLY valid JSON matching the schema in the user message. No markdown, no commentary, no code fences."""
+
+VERIFY_USER_PROMPT_PREFIX = """Answer each question below. Return a JSON object with exactly this shape, one entry per question:
+{"answers": [{"question_index": <integer>, "answer_index": <integer, 0-based index into options, or null>}]}
+
+Questions:
+"""
 
 ENHANCE_CARD_BLOCK_TEMPLATE = """Card {index} (title_source: {title_source}):
 Title: {title}

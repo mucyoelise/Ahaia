@@ -184,6 +184,24 @@ def _explanation_blocks(enhanced: dict) -> list:
     return blocks
 
 
+def merged_explanation(enhanced_cards: list, title: str):
+    """One stored AI text for a card made of several saved cards, or None when any of
+    them has no AI text (it would then describe only part of the card)."""
+    if not enhanced_cards or not all(enhanced_cards):
+        return None
+    result = dict(enhanced_cards[0])
+    if len(enhanced_cards) > 1:
+        texts = [b["text"] for e in enhanced_cards for b in _explanation_blocks(e) if b.get("text")]
+        result["explanation"] = "\n\n".join(texts)
+        result["parts"] = paginate_card([{"type": "paragraph", "text": text} for text in texts])
+        result["total_parts"] = len(result["parts"])
+        result["key_terms"] = [t for e in enhanced_cards for t in e.get("key_terms") or []][:MAX_KEY_TERMS]
+        result["example"] = next((e["example"] for e in enhanced_cards if e.get("example")), None)
+    if not result.get("title") or split_continuation(result["title"])[1]:
+        result["title"] = title
+    return result
+
+
 def _merged_enhancement(group: dict, enhancement: dict):
     """The simplified text of a (possibly merged) group. A member without AI text
     contributes its original content, so nothing is lost in simplified mode."""

@@ -1,22 +1,23 @@
 # How Ahaia turns a document into cards
 
-Written 2026-12-12 from the code on branch `ft/chunks`. No code was changed.
+Written 2026-12-12 from the code on branch `ft/chunks`, and updated the same day for stable ids and merged cards.
 
-## Read this first: there are two versions of the logic
+## Read this first: three versions of the logic
 
-The working tree has **uncommitted changes** that already address two problems this document was asked to explain.
+| | `bbcf9fa`, "old" | `29565b3` | Working tree, "current" (not committed yet) |
+|---|---|---|---|
+| "CONT..." slides | Own card, titled "CONT..." | Merged into the previous card | Same |
+| Simplified text | Squeezed into the original's parts, so it repeats | Paginated on its own | Same |
+| Saved documents | Shown as stored | Re-packed on every read | Same |
+| Card ids | From position | From position | **From content** (section 8) |
+| Small neighbouring cards | Separate | Separate | **Shown as one card** (section 4) |
 
-| | Last commit (`bbcf9fa`), "old" | Working tree (uncommitted), "current" |
-|---|---|---|
-| "CONT..." slides | Own card, titled "CONT..." | Merged into the previous card |
-| Simplified text | Squeezed into the original's parts, so it repeats | Paginated on its own |
-| Saved documents | Shown as stored | Re-packed on every read (`backend/chunking/packing.py`) |
-
-Line numbers refer to the **current** working tree unless marked "old". If the app still shows the old behaviour, check that the running backend was restarted with these changes; I did not inspect the running server.
+Line numbers refer to the **current** working tree unless marked "old". Documents saved earlier keep their old ids until `backend/scripts/migrate_card_ids.py --apply` is run.
 
 Terms used below:
 
 - **Group** (`group_id`): one logical card. Progress is stored per group.
+- **Section**: one group shown on a merged card, together with one or two neighbours.
 - **Part**: one screen of a group. The code and the API call each part a "card", so "card" is ambiguous.
 - **Weight**: the size unit used for "how full is this card" (section 4).
 
@@ -26,26 +27,28 @@ Terms used below:
 
 | # | Step | File and function | Input → output | Called from |
 |---|---|---|---|---|
-| 1 | Upload / paste | `src/app/page.tsx:338` `handleFileUpload`, `:377` `handleGenerateFromText` | File or text → `POST /api/documents/chunk` | Dashboard UI |
-| 2 | Chunk route | `backend/app.py:757` `chunk_document_route` | File or `{"text"}` → topics JSON plus `content_hash` | Step 1 |
+| 1 | Upload / paste | `src/app/page.tsx:343` `handleFileUpload`, `:382` `handleGenerateFromText` | File or text → `POST /api/documents/chunk` | Dashboard UI |
+| 2 | Chunk route | `backend/app.py:760` `chunk_document_route` | File or `{"text"}` → topics JSON plus `content_hash` | Step 1 |
 | 3 | Extract | `backend/extraction/service.py:10` `extract_document` | Bytes → `{title, source_type, layout, blocks, warnings}` | Step 2 |
-| 3b | Pasted notes | `backend/chunking/service.py:44` `chunk_pasted_text` | Text, parsed as Markdown → same shape as step 3 | Step 2 |
-| 4 | Chunk | `backend/chunking/service.py:12` `chunk_extracted` | Blocks → topics and cards | Steps 2, 3b |
+| 3b | Pasted notes | `backend/chunking/service.py:45` `chunk_pasted_text` | Text, parsed as Markdown → same shape as step 3 | Step 2 |
+| 4 | Chunk | `backend/chunking/service.py:13` `chunk_extracted` | Blocks → topics and cards | Steps 2, 3b |
 | 4a | Slides | `backend/chunking/slides.py:13` `chunk_slides` | Blocks → raw topics | Step 4, if `layout == "slides"` |
 | 4b | Documents | `backend/chunking/documents.py:5` `chunk_document_blocks` | Blocks → raw topics | Step 4, otherwise |
-| 5 | Clean, paginate, number | `backend/chunking/service.py:61` `_finalize_topics` | Raw topics → cards with ids and parts | Step 4 |
-| 6 | Show at once | `src/app/store/useReelStore.ts:697` `loadFreshChunk` | Chunk response → playback list | `page.tsx:295` `saveChunkResult` |
-| 7 | Save (logged in only) | `backend/app.py:817` `save_document` → `backend/documents_store.py:246` `create_document` | Topics sent back by the browser → database rows | `saveChunkResult` |
-| 8 | AI simplification (with consent) | `backend/llm/jobs.py:69` `_run_job` → `backend/llm/service.py:195` `enhance_topic` | Stored topics → simplified text per group, plus quick checks | `POST .../enhance`, triggered at `page.tsx:138` |
-| 9 | Read back and re-pack | `backend/documents_store.py:279` `get_document_detail` → `backend/chunking/packing.py:32` `pack_topics` | Stored rows → `cards` and `simplified_cards` | `GET /api/documents/<id>`, save, duplicate upload |
-| 10 | Build the sequence | `src/app/store/useReelStore.ts:247` `buildPlaybackItems` | Topics → flat list: intro, cards, quick check | Every store update |
-| 11 | Render | `src/app/components/reels/ReelPlayer.tsx:30`, `Reel.tsx:58` | Playback list → screen | `page.tsx` |
+| 5 | Clean, paginate, number | `backend/chunking/service.py:62` `_finalize_topics` | Raw topics → cards with ids and parts | Step 4 |
+| 6 | Show at once | `src/app/store/useReelStore.ts:701` `loadFreshChunk` | Chunk response → playback list | `page.tsx:300` `saveChunkResult` |
+| 7 | Save (logged in only) | `backend/app.py:845` `save_document` → `backend/documents_store.py:247` `create_document` | Topics sent back by the browser → database rows | `saveChunkResult` |
+| 8 | AI simplification (with consent) | `backend/llm/jobs.py` `_run_job` → `backend/llm/service.py` `enhance_topic` | Stored topics → simplified text per group, plus quick checks | `POST .../enhance`, triggered at `page.tsx:140` |
+| 9 | Read back and re-pack | `backend/documents_store.py:280` `get_document_detail` → `backend/chunking/packing.py:32` `pack_topics` | Stored rows → `cards` and `simplified_cards` | `GET /api/documents/<id>`, save, duplicate upload |
+| 9b | Plan merged cards | `backend/chunking/merging.py:16` `merge_plan` | Packed topic → `card_merges`, lists of groups to show together | Steps 2 and 9 |
+| 10 | Build the sequence | `src/app/store/useReelStore.ts:249` `buildPlaybackItems` | Topics → flat list: intro, cards, quick check | Every store update |
+| 11 | Render | `src/app/components/reels/ReelPlayer.tsx:34`, `Reel.tsx:28` | Playback list → screen | `page.tsx` |
 
 Extractors used by step 3: `pptx_extractor.py`, `pdf_extractor.py`, `docx_extractor.py`, `text_extractor.py`, and `legacy.py` (`.ppt`/`.doc`, needs LibreOffice).
 
 Two consequences:
 
 - The original file is never stored, only its SHA-256 hash and the chunked result. **A saved document cannot be re-chunked without uploading it again.**
+- Uploading a saved file again moves its saved cards onto the new chunking and keeps the progress (section 8).
 - A fresh upload is played from step 5's output. It does not go through `pack_topics` until it is reopened or AI polling refreshes it.
 
 ---
@@ -76,8 +79,8 @@ Documents use `heading` (with `level`), `paragraph`, `list_item` and `table`, wi
 **Final topic and card**. One entry per part; this is what `topics_json` stores:
 
 ```json
-{"id": "topic-2", "title": "Processes", "order": 2, "cards": [
-  {"id": "card-4", "topic_id": "topic-2", "group_id": "card-group-3",
+{"id": "t-4e1f0a92b7c3", "title": "Processes", "order": 2, "cards": [
+  {"id": "c-90591fab7c0d-p2", "topic_id": "t-4e1f0a92b7c3", "group_id": "c-90591fab7c0d",
    "title": "Process control block", "title_source": "slide_title", "order": 3,
    "part_number": 2, "total_parts": 3,
    "content": [{"type": "list_item", "level": 0, "text": "..."}],
@@ -88,10 +91,11 @@ Documents use `heading` (with `level`), `paragraph`, `list_item` and `table`, wi
 
 ```json
 {"cards": [{"...": "as above", "status": "got_it", "saved": false, "enhanced": null}],
- "simplified_cards": [{"id": "card-group-3-s1", "group_id": "card-group-3",
+ "simplified_cards": [{"id": "c-90591fab7c0d-s1", "group_id": "c-90591fab7c0d",
    "enhanced": {"title": "...", "content": [], "key_terms": [], "example": null,
                 "part_number": 1, "total_parts": 1}}],
- "quick_check": [{"index": 0, "question": "...", "options": [], "group_id": "card-group-3"}]}
+ "quick_check": [{"index": 0, "question": "...", "options": [], "group_id": "c-90591fab7c0d"}],
+ "card_merges": {"cards": [], "simplified_cards": [["c-90591fab7c0d", "c-1ce4b8d6f131"]]}}
 ```
 
 **Where each field lives**
@@ -103,21 +107,21 @@ Documents use `heading` (with `level`), `paragraph`, `list_item` and `table`, wi
 | Bullets | `content[]` with `type: "list_item"` and `level` |
 | Speaker notes | `content[]` with `type: "notes"`, on the group's **last part** only |
 | "Part 1 of 3" | `part_number`, `total_parts` |
-| "Continued from..." / "Continues on..." | **Not stored.** Worked out in `Reel.tsx:91-92` |
+| "Continued from..." / "Continues on..." | **Not stored.** Worked out in `Reel.tsx:60-61` |
 | Topic id | `topic_id` on the card, `id` on the topic |
 | Group id / card id | `group_id` / `id` |
 
-**Database** (`documents_store.py:44-201`)
+**Database** (`documents_store.py:45-202`)
 
 | Table | Holds |
 |---|---|
 | `documents` | `id, user_id, title, source_type, layout, content_hash, card_count, created_at, last_studied_at, topic_id` |
-| `document_cards` | One row per document: `topics_json, warnings_json, enhancement_json, quick_checks_json, explain_simpler_json` |
+| `document_cards` | One row per document: `topics_json, warnings_json, enhancement_json, quick_checks_json, explain_simpler_json, question_state_json` |
 | `card_progress` | `user_id, document_id, group_id, status, saved` |
 | `document_position` | `last_card_index, last_anchor_json` |
 | `quiz_answers`, `quick_check_attempts` | Answers keyed by `topic_id` + `question_index` |
 
-Name clash: `documents.topic_id` is the learner's **course** topic (an integer). The card's `topic_id` is a **section** inside the document (`"topic-1"`).
+Name clash: `documents.topic_id` is the learner's **course** topic (an integer). The card's `topic_id` is a **section** inside the document (`"t-..."`).
 
 ---
 
@@ -154,7 +158,7 @@ This is saved document 14. The old code chunked it.
 |---|---|
 | Old display | 33 |
 | Current display, original text | 27 (17 groups) |
-| Current display, simplified text | 17 |
+| Current display, simplified text | 14 (17 groups, two merged cards) |
 
 It is still one topic in the current version.
 
@@ -196,6 +200,23 @@ It is still one topic in the current version.
 | `_SUBHEADING_BREAK_RATIO` | 0.85 | `pagination.py:22` | At 68+, a subheading starts a new part |
 | `_LEAD_IN_MAX_WORDS` | 25 | `pagination.py:27` | Max length of a "see the figure below" line |
 
+### Merging small neighbours (`merging.py`, after pagination)
+
+Each topic is walked in order. Neighbouring cards share one screen when **all** of these hold:
+
+| Rule | Where |
+|---|---|
+| Each card weighs less than 32 (40% of 80) | `LIGHT_CARD_RATIO` |
+| The total, **including each title counted as a subheading**, is 80 or less | `titled_weight` |
+| At most 3 cards | `MAX_SECTIONS` |
+| Same topic, direct neighbours, order unchanged | `_plan` |
+| No card that is split into parts | `total_parts == 1` |
+| No card whose original content has a table | `with_table` |
+
+- The server sends only a **plan** (`card_merges`). Stored cards stay separate, so these rules can change without touching saved data.
+- `cards` and `simplified_cards` are planned separately, because their sizes differ. Switching between simplified and original can therefore change how cards are combined.
+- The player builds the merged card in `src/app/store/mergedCards.ts`.
+
 ### How the split point is chosen (`paginate_card`, `pagination.py:36`)
 
 1. Build units that stay together: a bullet with its sub-bullets, a subheading with the next block.
@@ -217,7 +238,7 @@ Limits: one very long sentence, or a bullet with many sub-bullets, is never spli
 
 The old version aimed for **equal** parts instead of full ones, which produced more half-empty cards.
 
-In the browser there is a safety net: if the content overflows, `Reel.tsx:180-199` shrinks the font, then allows scrolling. It never re-paginates.
+In the browser there is a safety net: if the content overflows, `Reel.tsx:149-168` shrinks the font, then allows scrolling. It never re-paginates.
 
 ---
 
@@ -275,7 +296,7 @@ The whole title must match. The slide is removed with everything on it.
 
 ### Are short slides merged with the previous one?
 
-**No**, not for being short. A 6-weight slide stays its own card. Only documents merge small sections, and forward, not backward.
+On screen, yes: light neighbours are shown as one card (section 4). In storage, no: a 6-weight slide stays its own card, with its own id. Documents also fold small sections **forward** when chunking.
 
 ---
 
@@ -290,7 +311,7 @@ The whole title must match. The slide is removed with everything on it.
   "key_terms": [], "example": null, "parts": [[{"type": "paragraph", "text": "..."}]], "total_parts": 1}}
 ```
 
-The AI gets one request per topic. All parts of a group are joined first (`llm/service.py:162`), and it returns one `explanation` per group.
+The AI gets one request per topic for the simplified text (questions can need more, see section 11). All parts of a group are joined first (`llm/service.py:162`), and it returns one `explanation` per group.
 
 ### Pagination happens both before and after
 
@@ -330,49 +351,68 @@ part_index = min(card["part_number"], enhanced["total_parts"]) - 1
 
 `pack_topics` builds a separate `simplified_cards` list, and the player switches lists. On document 14, groups 25 and 26 now merge into "NEED OF SOFTWARE ENGINEERING": 3 original parts, **1** simplified card.
 
+Cards merged only because they are small keep one explanation **per section**, each stored under that section's own id.
+
 One limit remains: the AI still works on the **stored, unmerged** groups. A merged card's simplified text is two separately written explanations placed one after the other.
 
 ---
 
 ## 7. How the player renders a card
 
-- **Component:** `Reel.tsx:58` renders one item. `ReelPlayer.tsx:504` mounts all items, but only the active one draws anything.
-- **Which list:** `displayTopics` (`useReelStore.ts:230`) uses `simplified_cards` when simplified mode is on and the list exists; otherwise `cards`.
-- **Which text:** `Reel.tsx:85-88`:
+- **Component:** `Reel.tsx:28` renders one item. `ReelPlayer.tsx:538` mounts all items, but only the active one draws anything.
+- **Which list:** `displayTopics` (`mergedCards.ts:75`) uses `simplified_cards` when simplified mode is on and the list exists; otherwise `cards`. It then applies the merge plan.
+- **Which text:** `Reel.tsx:54-57`:
 
 ```tsx
 const enhanced = card?.enhanced || null;
-const showSimplified = simplifiedMode && !!enhanced;
+const showSimplified = simplifiedMode && (!!enhanced || !!card?.sections?.some((section) => section.enhanced));
 const displayTitle = showSimplified && enhanced ? enhanced.title : card?.title;
 const displayContent = showSimplified && enhanced ? enhanced.content : card?.content || [];
 ```
 
-Simplified mode is on by default (`useReelStore.ts:688`) and is not remembered after a reload.
+Simplified mode is on by default (`useReelStore.ts:692`) and is not remembered after a reload.
+
+### Merged cards
+
+A merged card has `sections`, each with its own `group_id`, title, source, text, original text and AI text.
+
+| Part of the player | On a merged card |
+|---|---|
+| Text | Each title as a subheading, with its text, key terms and example; space between sections |
+| Got it / Confused / Save | Set for **every** section id |
+| Shown mark | Confused if any section is; Got it only if all are; Saved if any is |
+| Lecturer's notes | Always available; lists each section's original text and speaker notes |
+| Explain it simpler | One request and one cached answer per section, shown under its title |
+| Resume, "review this card" | Opens the merged card that contains the group |
+
+### Labels
 
 | Label | Source |
 |---|---|
-| "Part X of Y" | `part_number`, `total_parts` (`Reel.tsx:363`) |
-| "Continued from previous card" | `part_number > 1` (`Reel.tsx:91`, `:351`) |
-| "Continues on next card" | `part_number < total_parts` (`Reel.tsx:92`, `:596`) |
-| "Topic X of Y · Card X of Y" | Position in the topic, **counting parts** (`ReelPlayer.tsx:394`) |
-| Topic intro "N cards" | `topic.cards.length`, also parts (`Reel.tsx:271`) |
+| "Part X of Y" | `part_number`, `total_parts` (`Reel.tsx:334`) |
+| "Continued from previous card" | `part_number > 1` (`Reel.tsx:60`, `:320`) |
+| "Continues on next card" | `part_number < total_parts` (`Reel.tsx:61`, `:486`) |
+| "Topic X of Y · Card X of Y" | Position in the topic, **counting parts** (`ReelPlayer.tsx:428`) |
+| Topic intro "N cards" | `topic.cards.length`, also parts (`Reel.tsx:240`) |
 
-My Materials counts **groups** instead (`documents_store.py:430`), so its card total can differ from the player's.
+The dashboard outline and the finish screen count cards as displayed. My Materials counts **groups** instead (`documents_store.py:432`), so its card total can differ from the player's.
 
 ---
 
 ## 8. Ids, progress and resume
 
-### Ids are position-based (`service.py:84-97`)
+### Ids come from the content (`backend/chunking/ids.py`)
 
 | Id | Made from |
 |---|---|
-| `topic-N` | Topic position |
-| `card-N` | Running part counter for the document |
-| `card-group-N` | Counter value at the group's **first part**, so numbers skip |
-| `card-group-N-p2`, `-s1` | Made while packing, for new original / simplified parts |
+| `t-<12 hex>` | Normalised topic title |
+| `c-<12 hex>` | Normalised card title + first 200 characters of the original text |
+| `c-...-p2`, `c-...-s1` | Parent id + original / simplified part number |
 
-Nothing is derived from the content. One extra part early in a document changes every later group id.
+- **The file's hash and the slide number are not used.** Inserting one slide changes both, so every later id would change.
+- Ids are unique within one document. Identical cards get `-2`, `-3`, in order; inserting an identical copy before another one can swap those two.
+- Titles made up by the code are left out of the hash, unless there is no other text.
+- Editing a title, or the first 200 characters, gives a new id.
 
 ### What is linked to what
 
@@ -381,21 +421,22 @@ Nothing is derived from the content. One extra part early in a document changes 
 | Got it / Confused / Save | `group_id`; marking one part marks them all |
 | Simplified text | `group_id` |
 | "Explain it simpler" cache | `group_id` + level |
-| Quick checks | `topic-N`; each question also points to a `group_id` |
-| Quiz answers | `topic-N` + question index |
-| Resume position | `group_id` + `part_number`, then nearest part, then flat index (`useReelStore.ts:473`) |
+| Quick checks | Topic id; each question also points to a `group_id` |
+| Quiz answers | Topic id + question index |
+| Resume position | `group_id` + `part_number`, then nearest part, then flat index (`useReelStore.ts:476`) |
 
-### What would break for a saved document
+### Moving a saved document to new cards (`backend/rechunk.py`)
 
-**Safe today:** changing capacity or merge rules. Saved cards are only re-packed on read, and `alias` (`packing.py:153`) forwards progress, quick checks and resume from merged groups.
+`replace_cards` runs in one transaction, when:
 
-**Unsafe:** replacing `topics_json` with newly numbered cards. There would be no error, just wrong links:
+- a saved file is uploaded again and its chunking differs, or
+- `backend/scripts/migrate_card_ids.py` moves old position ids to content ids. It is a **dry run** unless `--apply` is given, and it makes a backup first.
 
-- Marks and simplified text would attach to different cards.
-- Quick checks would appear under the wrong topic if topics move.
-- Resume would open a different card.
+Cards are matched by content. Marks, AI text, cached explanations, quick checks, answers and the resume position follow the matched card. Everything else is **dropped and counted in the log**, never attached to another card. Answers to dropped questions still count towards understanding.
 
-"Start fresh" avoids most of this by replacing the cards **and** wiping progress, AI text and quick checks (`documents_store.py:465`). Keeping progress across a re-chunk would need stable ids, for example from slide number plus a content hash.
+Two things are dropped even though the card matches: cached explanations of "CONT..." cards that are now one card (they described only half of it), and AI text when only some of the joined cards had it.
+
+"Start fresh" still replaces the cards and wipes progress, AI text, quick checks and the answers to them.
 
 ---
 
@@ -431,7 +472,7 @@ There is no PPTX in the project. I used two sources:
 - Card 2 includes a merged "CONT..." slide.
 - Cards 3-5 merge "Process control block" and its "(cont.)" slide.
 - Card 4 is a 35% part between two full ones.
-- Cards 6 and 11 show that short slides are not combined.
+- Cards 6 and 11 are short, but each stands between heavier cards, so they are not combined.
 
 ### B. Software Engineering deck, current display, original text (first 15 of 27)
 
@@ -455,7 +496,14 @@ All are in the topic "SOFTWARE ENGINEERING".
 | 14 | E-TYPE SOFTWARE EVOLUTION | 2/4 | 416 | 95% |
 | 15 | E-TYPE SOFTWARE EVOLUTION | 3/4 | 452 | 92% |
 
-The simplified versions are much emptier: 10 of the 17 simplified cards are under 50% full, and the lightest is 12%.
+No original-text cards are merged in this deck: only two weigh 32 or less, and one of them weighs exactly 32.
+
+The simplified versions are much emptier: 10 of the 17 are under 50% full. Five of them now share two screens, giving **14 cards**:
+
+| Merged card | Sections |
+|---|---|
+| 10 of 14 | SOFTWARE DEVELOPMENT PARADIGM, SOFTWARE DESIGN PARADIGM, PROGRAMMING PARADIGM |
+| 12 of 14 | CHARACTERISTICS OF GOOD SOFTWARE, OPERATIONAL |
 
 ---
 
@@ -465,11 +513,50 @@ Items 1-4 and 9 were reproduced by running the code. The others come from readin
 
 1. **Slide-style PDFs always fail.** Landscape PDFs with little text get `layout: "slides"`, but their blocks carry `location.page` and `slides.py:62` looks for `location.slide`. Every block is skipped and the upload ends in `no_learning_content`.
 2. **A "CONT..." slide with only a picture becomes a topic called "CONT...".** The title-only check (`slides.py:29`) runs before continuation detection.
-3. **Short untitled content can become an empty card.** If the text is 8 words or fewer, it is used as the title and then removed from the body as a duplicate (`service.py:74-80`).
+3. **Short untitled content can become an empty card.** If the text is 8 words or fewer, it is used as the title and then removed from the body as a duplicate (`service.py:75-81`).
 4. **The duplicate safety net ignores titles.** Two consecutive cards with the same body but different titles lose the second one, notes included (`packing.py:65`).
-5. **Incomplete AI topics are redone each time AI is requested for the document.** If one group has no AI text, the whole topic is sent again, and its quick checks are overwritten (`llm/jobs.py:82-90`). Old answers can then point to different questions, and reported ones can return. Documents 7, 11, 15 and 16 have such missing groups.
-6. **"Start fresh" keeps old "Explain it simpler" text.** `reset_progress` does not clear `explain_simpler_json` (`documents_store.py:480`), so a new card can show an explanation of an old one.
-7. **Capacity ignores the title, key terms and example.** On simplified cards these take extra space, and they are repeated on **every** part (`packing.py:239-247`).
-8. **The notes button disappears in simplified mode.** `enhanced.content` has no notes block (`packing.py:242`); notes are then reachable only through "Confused" or the explain sheet.
+5. **Fixed: incomplete AI topics were redone in full.** Now only the cards without AI text are sent, and existing quick checks are kept (`llm/jobs.py`).
+6. **"Start fresh" keeps old "Explain it simpler" text**, because `reset_progress` does not clear `explain_simpler_json`. With content ids this is mostly harmless: the text can only return on a card with the same title and opening text.
+7. **Capacity ignores the title, key terms and example.** On simplified cards these take extra space, and they are repeated on **every** part (`packing.py:257-265`).
+8. **The notes button disappears in simplified mode**, except on merged cards. `enhanced.content` has no notes block (`packing.py:260`); notes are then reachable only through "Confused" or the explain sheet.
 9. **PPTX text is lost or noisy.** Text inside grouped shapes is skipped without a warning (`pptx_extractor.py:44-53`). Footers such as "page 002" become bullets, because `is_noise_block` is used only for documents.
 10. **Two different merge rules.** Upload merges repeated titles only on consecutive slides (`slides.py:133`); display merges them without that check (`packing.py:142`). The same document can show fewer cards after it is reopened.
+
+---
+
+## 11. How quizzes are prepared
+
+There are two kinds of questions: **written by the AI** from an uploaded document, and **hand-made** on the Create Quiz page. There is no demo content.
+
+### When
+
+With AI consent and a provider configured, questions are written when a document is filed under a topic, when it is opened in the player, and for all filed documents when the learner turns AI simplification on. Without either, nothing is sent and no AI questions exist.
+
+### How many (`backend/llm/questions.py`)
+
+One per 4 cards, rounded up, at least 4 and at most 15. A document with more sections than that gets one per section, still at most 15. So 6 cards → 4, 17 cards in one section → 5, 17 cards in 7 sections → 7, 40 cards → 10. The questions are shared out over the sections by size.
+
+### Steps (`backend/llm/jobs.py`)
+
+1. **Write.** The AI writes questions from the card text only.
+2. **Filter** (`llm/service.py`). Dropped: wrong format, other options not confirmed wrong, vague questions, "Card 3" references. After the first request, only cards whose simplified text was accepted are used.
+3. **Check.** A second AI request gets the source card text, the question and shuffled options, without the marked answer. The question is kept only if both answers agree.
+4. **Top up.** If questions are missing, the AI is asked again, at most 2 more times. If there are still fewer than 4, My Materials says the material doesn't have enough content.
+
+`question_state_json` remembers that all attempts were made, so reopening a document doesn't repeat them. If the AI couldn't be reached, the next job tries again.
+
+### Where they are stored
+
+`document_cards.quick_checks_json` is the source. `quiz_bank.sync_document` copies it to `questions`/`options`, with `document_id`, `section_id`, `question_index` and `group_id` (the source card), under the document's topic. The player shows the first, the Quizzes page the second. Questions are matched by text, so nothing is duplicated.
+
+| Event | Questions | Answers given on the Quizzes page |
+|---|---|---|
+| Document moved to another topic | Move along | Move along |
+| Document unfiled | Only in the player | Kept, not counted in the Knowledge Map |
+| Document deleted, or "Start fresh" | Removed | Removed |
+| Question reported | Hidden, replacement written | Removed |
+| Cards re-chunked | Kept if their card still exists | Kept |
+
+### What a learner gets (`backend/quiz_bank.py`, `question_filter`)
+
+Only questions under topics they are **actively pursuing**, not paused or completed ones. Questions from an upload are only shown to its owner. Hand-made ones are shared by everyone pursuing the topic. The server enforces this in `/quiz/random`, `/quiz/topics`, `/questions` and `/search`. Answers from both places count in the Knowledge Map.

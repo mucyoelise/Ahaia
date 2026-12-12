@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --experimental-strip-types --test src/app/store/progressSync.test.mjs"
+    "test": "node --experimental-strip-types --test src/app/store/progressSync.test.mjs src/app/store/mergedCards.test.mjs"
   },
   "dependencies": {
     "framer-motion": "^12.6.2",

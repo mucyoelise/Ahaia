@@ -26,6 +26,8 @@ import hashlib
 import json
 import sqlite3
 
+import quiz_bank
+from chunking.merging import merge_plan
 from chunking.packing import pack_topics
 
 
@@ -76,6 +78,8 @@ def init_documents_tables(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "document_cards", "enhancement_json", "TEXT NOT NULL DEFAULT '{}'")
     _ensure_column(conn, "document_cards", "quick_checks_json", "TEXT NOT NULL DEFAULT '{}'")
     _ensure_column(conn, "document_cards", "explain_simpler_json", "TEXT NOT NULL DEFAULT '{}'")
+    # {"target": how many questions, "done": whether every attempt was made} (llm/jobs.py).
+    _ensure_column(conn, "document_cards", "question_state_json", "TEXT NOT NULL DEFAULT '{}'")
 
     conn.execute(
         """
@@ -201,6 +205,7 @@ def init_documents_tables(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+MIN_QUESTIONS = 4  # per document; llm/questions.py decides the exact number
 QUICK_CHECK_CONTEXTS = ("topic", "review", "final")
 
 
@@ -312,6 +317,7 @@ def get_document_detail(conn: sqlite3.Connection, user_id: int, document_id: int
     )
 
     for topic in topics:
+        topic["card_merges"] = merge_plan(topic)
         for card in topic["cards"] + (topic.get("simplified_cards") or []):
             progress = progress_by_group.get(card.get("group_id"), {"status": None, "saved": False})
             card["status"] = progress["status"]
@@ -382,6 +388,7 @@ def list_documents(conn: sqlite3.Connection, user_id: int) -> list:
 
     results = []
     for doc in docs:
+        question_count = sum(count_visible_questions(conn, doc["id"]).values())
         card_count, stats = _packed_progress_stats(conn, user_id, doc["id"], doc["card_count"])
         quiz_stats = conn.execute(
             """
@@ -406,6 +413,10 @@ def list_documents(conn: sqlite3.Connection, user_id: int) -> list:
                 "understood_count": stats["understood"],
                 "confused_count": stats["confused"],
                 "saved_count": stats["saved"],
+                "question_count": question_count,
+                # Every attempt was made and the material still gave fewer than the minimum.
+                "questions_limited": bool(load_question_state(conn, doc["id"]).get("done"))
+                and question_count < MIN_QUESTIONS,
                 "quiz_answered_count": quiz_stats["answered"] or 0,
                 "quiz_correct_count": quiz_stats["correct"] or 0,
             }
@@ -456,6 +467,7 @@ def delete_document(conn: sqlite3.Connection, user_id: int, document_id: int) ->
     conn.execute("DELETE FROM quiz_answers WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute("DELETE FROM quick_check_attempts WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute("DELETE FROM quick_check_flags WHERE user_id = ? AND document_id = ?", (user_id, document_id))
+    quiz_bank.remove_document(conn, document_id)
     conn.execute("DELETE FROM document_cards WHERE document_id = ?", (document_id,))
     conn.execute("DELETE FROM documents WHERE id = ? AND user_id = ?", (document_id, user_id))
     conn.commit()
@@ -476,11 +488,13 @@ def reset_progress(
     if not owned:
         return False
 
+    quiz_bank.clear_document_attempts(conn, user_id, document_id)
     if topics is not None:
         conn.execute(
             """
             UPDATE document_cards
-            SET topics_json = ?, warnings_json = ?, enhancement_json = '{}', quick_checks_json = '{}'
+            SET topics_json = ?, warnings_json = ?, enhancement_json = '{}', quick_checks_json = '{}',
+                question_state_json = '{}'
             WHERE document_id = ?
             """,
             (json.dumps(topics), json.dumps(warnings or []), document_id),
@@ -489,6 +503,7 @@ def reset_progress(
             "UPDATE documents SET card_count = ? WHERE id = ?",
             (_count_logical_cards(topics), document_id),
         )
+        quiz_bank.sync_document(conn, document_id)
 
     conn.execute("DELETE FROM card_progress WHERE user_id = ? AND document_id = ?", (user_id, document_id))
     conn.execute("DELETE FROM quiz_answers WHERE user_id = ? AND document_id = ?", (user_id, document_id))
@@ -655,6 +670,7 @@ def flag_quick_check_question(
     """A learner reported a question as wrong or unclear: hide it (indexes of the
     others stay the same), record the report, and drop its answers so a bad question
     never counts against their understanding. Returns the hidden question, or None."""
+    _begin(conn)
     cards_row = conn.execute(
         "SELECT quick_checks_json FROM document_cards WHERE document_id = ?", (document_id,)
     ).fetchone()
@@ -681,6 +697,14 @@ def flag_quick_check_question(
             f"DELETE FROM {table} WHERE user_id = ? AND document_id = ? AND topic_id = ? AND question_index = ?",
             (user_id, document_id, topic_id, question_index),
         )
+    quiz_bank.sync_document(conn, document_id)
+    # Not "done" any more: if no replacement can be written now, the next job tries.
+    state = load_question_state(conn, document_id)
+    if state:
+        conn.execute(
+            "UPDATE document_cards SET question_state_json = ? WHERE document_id = ?",
+            (json.dumps({**state, "done": False}), document_id),
+        )
     conn.commit()
     return question
 
@@ -688,19 +712,23 @@ def flag_quick_check_question(
 def append_quick_check_questions(
     conn: sqlite3.Connection, document_id: int, topic_id: str, new_questions: list, max_visible: int
 ) -> int:
-    """Adds replacement questions after a report, skipping any the topic has already
-    had (including reported ones), up to `max_visible` shown questions. Appending —
-    never inserting — keeps every existing question's index stable. Returns how many
-    were added."""
+    """Adds questions to one section, skipping any the document has already had
+    (including reported ones), up to `max_visible` shown questions in the whole
+    document. Appending — never inserting — keeps every existing question's index
+    stable. Returns how many were added."""
+    _begin(conn)
     cards_row = conn.execute(
         "SELECT quick_checks_json FROM document_cards WHERE document_id = ?", (document_id,)
     ).fetchone()
-    if not cards_row:
+    # The document may have been deleted or re-chunked while the AI was writing.
+    if not cards_row or topic_id not in {t["id"] for t in load_raw_topics(conn, document_id)}:
+        conn.rollback()
         return 0
     quick_checks = json.loads(cards_row["quick_checks_json"])
     questions = quick_checks.get(topic_id) or []
-    seen = {q["question"].strip().lower() for q in questions}
-    visible = sum(1 for q in questions if not q.get("hidden"))
+    everything = [q for section in quick_checks.values() for q in section]
+    seen = {q["question"].strip().lower() for q in everything}
+    visible = sum(1 for q in everything if not q.get("hidden"))
 
     added = 0
     for candidate in new_questions:
@@ -720,8 +748,51 @@ def append_quick_check_questions(
             "UPDATE document_cards SET quick_checks_json = ? WHERE document_id = ?",
             (json.dumps(quick_checks), document_id),
         )
-        conn.commit()
+        quiz_bank.sync_document(conn, document_id)
+    conn.commit()
     return added
+
+
+def _begin(conn: sqlite3.Connection) -> None:
+    """Takes the write lock before reading, for updates of a whole JSON column: a job
+    and a request working on the same document must not overwrite each other."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+def count_visible_questions(conn: sqlite3.Connection, document_id: int) -> dict:
+    """{section id: number of questions shown}."""
+    _, quick_checks = load_enhancement_state(conn, document_id)
+    return {section: sum(1 for q in questions if not q.get("hidden")) for section, questions in quick_checks.items()}
+
+
+def load_question_state(conn: sqlite3.Connection, document_id: int) -> dict:
+    row = conn.execute(
+        "SELECT question_state_json FROM document_cards WHERE document_id = ?", (document_id,)
+    ).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def save_question_state(conn: sqlite3.Connection, document_id: int, state: dict) -> None:
+    conn.execute(
+        "UPDATE document_cards SET question_state_json = ? WHERE document_id = ?", (json.dumps(state), document_id)
+    )
+    conn.commit()
+
+
+def has_withdrawn_consent(conn: sqlite3.Connection, document_id: int) -> bool:
+    """The owner switched AI off: a running job sends nothing more."""
+    return conn.execute(
+        "SELECT 1 FROM documents d JOIN user_settings s ON s.user_id = d.user_id"
+        " WHERE d.id = ? AND s.ai_consent = 'declined'",
+        (document_id,),
+    ).fetchone() is not None
+
+
+def list_filed_documents(conn: sqlite3.Connection, user_id: int) -> list:
+    return [row[0] for row in conn.execute(
+        "SELECT id FROM documents WHERE user_id = ? AND topic_id IS NOT NULL ORDER BY last_studied_at DESC", (user_id,)
+    ).fetchall()]
 
 
 # --- LLM layer (step 5) -----------------------------------------------------
@@ -744,6 +815,15 @@ def load_enhancement_state(conn: sqlite3.Connection, document_id: int):
     if not row:
         return {}, {}
     return json.loads(row["enhancement_json"]), json.loads(row["quick_checks_json"])
+
+
+def add_enhancement(conn: sqlite3.Connection, document_id: int, topic_id: str, cards: dict) -> None:
+    """Stores newly written AI text, and marks the section as having been through the AI
+    (an empty question list rather than none)."""
+    _begin(conn)
+    enhancement, quick_checks = load_enhancement_state(conn, document_id)
+    quick_checks.setdefault(topic_id, [])
+    save_enhancement_state(conn, document_id, {**enhancement, **cards}, quick_checks)
 
 
 def save_enhancement_state(conn: sqlite3.Connection, document_id: int, enhancement: dict, quick_checks: dict) -> None:

@@ -9,13 +9,17 @@ import {
   countUnderstood,
   countConfused,
   countSaved,
+  countLogicalCards,
   countQuizStats,
   saveReadingPosition,
+  ExplainTarget,
   HEADER_ZONE_HEIGHT,
   BOTTOM_ZONE_HEIGHT,
 } from '@/app/store/useReelStore';
 import { useAuthStore } from '@/app/store/useAuthStore';
+import { displayTopics } from '@/app/store/mergedCards';
 import Reel from './Reel';
+import { CardBlocks } from './CardBlocks';
 
 const SEGMENTED_BAR_MAX_ITEMS = 20;
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
@@ -35,6 +39,7 @@ const ReelPlayer: React.FC = () => {
     reviewMode,
     reviewPlaybackItems,
     topics,
+    simplifiedMode,
     documentId,
     currentIndex,
     finished,
@@ -83,8 +88,12 @@ const ReelPlayer: React.FC = () => {
   const isFirst = currentIndex === 0;
   const isLast = currentIndex === items.length - 1;
   const currentItem = items[currentIndex];
-  const currentNotes =
-    currentItem?.kind === 'card' ? currentItem.card.content.find((b) => b.type === 'notes') : undefined;
+  const currentCard = currentItem?.kind === 'card' ? currentItem.card : undefined;
+  // What the Lecturer's notes sheet shows: the speaker notes of a single card, or the
+  // original text of every section of a merged one.
+  const currentNotes = currentCard?.content.find((b) => b.type === 'notes');
+  const currentSections = currentCard?.sections;
+  const hasNotes = !!currentNotes || !!currentSections;
 
   useEffect(() => {
     if (hasSeenNavHint) return;
@@ -141,16 +150,35 @@ const ReelPlayer: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [explainSheet.open]);
 
+  // One explanation per logical card: on a merged card each section is explained (and
+  // cached on the server) on its own, one after the other, and shown under its title.
   async function fetchExplainLevel(level: 1 | 2, options: { sessionConsent?: boolean } = {}) {
-    if (!explainSheet.groupId) return;
+    const { targets, levels } = useReelStore.getState().explainSheet;
+    // Closed, or reopened on another card, while waiting for an answer.
+    const isStale = () => useReelStore.getState().explainSheet.targets !== targets;
     setExplainSheetLoading(true);
+    for (const target of targets) {
+      // Already there when one section failed and the learner tries again.
+      if (levels.some((l) => l.groupId === target.groupId && l.level === level)) continue;
+      const explained = await fetchExplanation(target, level, isStale, options);
+      if (!explained) return;
+    }
+    if (!isStale()) setExplainSheetLoading(false);
+  }
+
+  async function fetchExplanation(
+    { groupId, title }: ExplainTarget,
+    level: 1 | 2,
+    isStale: () => boolean,
+    options: { sessionConsent?: boolean }
+  ): Promise<boolean> {
     const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     try {
       // A saved document uses the per-card route (results are cached server-side).
       // Otherwise — logged out, or the save failed — the card's text is sent along.
       const response =
         documentId && token
-          ? await fetch(`${API_URL}/api/documents/${documentId}/cards/${explainSheet.groupId}/explain-simpler`, {
+          ? await fetch(`${API_URL}/api/documents/${documentId}/cards/${groupId}/explain-simpler`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', ...authHeaders },
               body: JSON.stringify({ level }),
@@ -160,28 +188,34 @@ const ReelPlayer: React.FC = () => {
               headers: { 'Content-Type': 'application/json', ...authHeaders },
               body: JSON.stringify({
                 level,
-                title: explainSheet.cardTitle || '',
-                text: cardTextForGroup(explainSheet.groupId),
-                previous_explanation: level === 2 ? explainSheet.levels[0]?.simple_explanation : undefined,
+                title,
+                text: cardTextForGroup(groupId),
+                previous_explanation:
+                  level === 2
+                    ? explainSheet.levels.find((l) => l.groupId === groupId && l.level === 1)?.simple_explanation
+                    : undefined,
                 session_consent: options.sessionConsent || sessionAiConsent ? 'accepted' : undefined,
               }),
             });
       const body = await response.json();
+      if (isStale()) return false;
       if (response.status === 403 && body?.error?.code === 'ai_consent_required') {
         // Remember a server-side "declined" (e.g. switched off on another device). A
         // null isn't stored: that would also wake the page's first-time notice and
         // ask the same question twice at once — this sheet is already asking.
         if (token && body.ai_consent === 'declined') setAiConsent('declined');
         setExplainConsentPrompt(token ? (body.ai_consent === 'declined' ? 'declined' : 'never_asked') : 'logged_out');
-        return;
+        return false;
       }
       if (!response.ok) {
         setExplainSheetError(body?.error?.message || "Couldn't get a simpler explanation right now.");
-        return;
+        return false;
       }
-      addExplainLevel({ level, ...body });
+      addExplainLevel({ level, groupId, ...body });
+      return true;
     } catch {
-      setExplainSheetError('Could not reach the server. Please try again.');
+      if (!isStale()) setExplainSheetError('Could not reach the server. Please try again.');
+      return false;
     }
   }
 
@@ -236,7 +270,7 @@ const ReelPlayer: React.FC = () => {
   // "Not now": the lecturer's own notes are the next-best help if this card has
   // them; otherwise a gentle pointer to the lecturer — never a dead end.
   function handleNotNow() {
-    if (currentNotes) {
+    if (hasNotes) {
       closeExplainSheet();
       openNotesSheet();
     } else {
@@ -396,17 +430,17 @@ const ReelPlayer: React.FC = () => {
 
   const useSegmentedBar = items.length <= SEGMENTED_BAR_MAX_ITEMS;
 
-  const understoodCount = countUnderstood(topics);
-  const confusedCount = countConfused(topics);
-  const savedCount = countSaved(topics);
+  // Counted as the learner sees them: a merged card is one card.
+  const shownTopics = displayTopics(topics, simplifiedMode);
+  const understoodCount = countUnderstood(shownTopics);
+  const confusedCount = countConfused(shownTopics);
+  const savedCount = countSaved(shownTopics);
   const quizStats = countQuizStats(topics, quizResults);
-  const remainingToReview = topics.reduce((total, topic) => {
-    const groupIds = new Set<string>();
-    topic.cards.forEach((card) => {
-      if (card.status === 'confused' || card.saved) groupIds.add(card.group_id);
-    });
-    return total + groupIds.size;
-  }, 0);
+  const remainingToReview = countLogicalCards(shownTopics, (card) => card.status === 'confused' || card.saved);
+
+  // Every section of the card has been explained at this level.
+  const explainedAt = (level: 1 | 2) =>
+    explainSheet.levels.filter((l) => l.level === level).length === explainSheet.targets.length;
 
   const handleReviewConfusing = () => {
     enterReviewMode();
@@ -679,7 +713,7 @@ const ReelPlayer: React.FC = () => {
 
         {/* Lecturer's notes bottom sheet */}
         <AnimatePresence>
-          {notesSheetOpen && currentNotes && (
+          {notesSheetOpen && hasNotes && (
             <>
               <motion.div
                 initial={{ opacity: 0 }}
@@ -711,9 +745,35 @@ const ReelPlayer: React.FC = () => {
                     <FaTimes className="text-white/70" />
                   </button>
                 </div>
-                <div className="px-5 py-4 overflow-y-auto text-sm text-white/80 leading-relaxed [overflow-wrap:anywhere] whitespace-pre-line">
-                  {currentNotes.text}
-                </div>
+                {currentSections ? (
+                  <div className="px-5 py-4 overflow-y-auto space-y-6">
+                    {currentSections.map((section) => {
+                      const notes = section.original.filter((b) => b.type === 'notes');
+                      return (
+                        <section key={section.group_id} className="space-y-2.5">
+                          <h4 className="text-sm font-semibold text-white [overflow-wrap:anywhere]">{section.title}</h4>
+                          <CardBlocks
+                            blocks={section.original.filter((b) => b.type !== 'notes')}
+                            size="sheet"
+                            onOpenNotes={openNotesSheet}
+                          />
+                          {notes.map((note, idx) => (
+                            <p
+                              key={idx}
+                              className="text-sm text-white/70 leading-relaxed [overflow-wrap:anywhere] whitespace-pre-line border-l-2 border-white/15 pl-3"
+                            >
+                              {note.text}
+                            </p>
+                          ))}
+                        </section>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="px-5 py-4 overflow-y-auto text-sm text-white/80 leading-relaxed [overflow-wrap:anywhere] whitespace-pre-line">
+                    {currentNotes?.text}
+                  </div>
+                )}
               </motion.div>
             </>
           )}
@@ -755,8 +815,8 @@ const ReelPlayer: React.FC = () => {
                 </div>
 
                 <div className="px-5 py-4 overflow-y-auto space-y-4">
-                  {explainSheet.cardTitle && (
-                    <p className="text-xs text-white/50">For: {explainSheet.cardTitle}</p>
+                  {explainSheet.targets.length > 0 && (
+                    <p className="text-xs text-white/50">For: {explainSheet.targets.map((t) => t.title).join(' · ')}</p>
                   )}
 
                   {explainSheet.loading && (
@@ -825,7 +885,12 @@ const ReelPlayer: React.FC = () => {
                   )}
 
                   {explainSheet.levels.map((level) => (
-                    <div key={level.level} className="space-y-2">
+                    <div key={`${level.groupId}:${level.level}`} className="space-y-2">
+                      {explainSheet.targets.length > 1 && (
+                        <p className="text-xs font-semibold text-sky-300 [overflow-wrap:anywhere]">
+                          {explainSheet.targets.find((t) => t.groupId === level.groupId)?.title}
+                        </p>
+                      )}
                       {level.level === 2 && <p className="text-[11px] font-bold uppercase tracking-wide text-amber-300">Even simpler</p>}
                       <p className="text-sm font-semibold text-white [overflow-wrap:anywhere]">{level.main_idea}</p>
                       <p className="text-sm text-white/80 leading-relaxed [overflow-wrap:anywhere]">{level.simple_explanation}</p>
@@ -843,7 +908,7 @@ const ReelPlayer: React.FC = () => {
                     </p>
                   )}
 
-                  {!explainSheet.loading && explainSheet.levels.length === 1 && (
+                  {!explainSheet.loading && explainedAt(1) && !explainedAt(2) && (
                     <button
                       type="button"
                       onClick={() => fetchExplainLevel(2)}
@@ -853,10 +918,10 @@ const ReelPlayer: React.FC = () => {
                     </button>
                   )}
 
-                  {!explainSheet.loading && explainSheet.levels.length >= 2 && (
+                  {!explainSheet.loading && explainedAt(2) && (
                     <p className="text-xs text-white/50 pt-1">
-                      Still stuck? It might help to ask your lecturer{currentNotes ? ', or check the ' : '.'}
-                      {currentNotes && (
+                      Still stuck? It might help to ask your lecturer{hasNotes ? ', or check the ' : '.'}
+                      {hasNotes && (
                         <button
                           type="button"
                           onClick={() => {
@@ -868,7 +933,7 @@ const ReelPlayer: React.FC = () => {
                           lecturer&apos;s notes
                         </button>
                       )}
-                      {currentNotes && '.'}
+                      {hasNotes && '.'}
                     </p>
                   )}
                 </div>
