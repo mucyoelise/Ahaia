@@ -3,7 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { FaHome, FaQuestionCircle, FaChartBar, FaPlus } from 'react-icons/fa';
+import { FaHome, FaQuestionCircle, FaChartBar, FaPlus, FaClipboardList } from 'react-icons/fa';
 import { useAuthStore } from '../../store/useAuthStore';
 
 const Navigation: React.FC = () => {
@@ -49,6 +49,10 @@ const Navigation: React.FC = () => {
               <Link href="/progress" className={linkClass('/progress')} aria-current={isActive('/progress') ? 'page' : undefined}>
                 <FaChartBar />
                 <span>Progress</span>
+              </Link>
+              <Link href="/report" className={linkClass('/report')} aria-current={isActive('/report') ? 'page' : undefined}>
+                <FaClipboardList />
+                <span>Report</span>
               </Link>
               <Link href="/quizzes/create" className={linkClass('/quizzes/create')} aria-current={isActive('/quizzes/create') ? 'page' : undefined}>
                 <FaPlus />
