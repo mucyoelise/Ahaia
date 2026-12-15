@@ -449,3 +449,64 @@ def test_report_never_includes_another_learners_data(client):
     assert report["review"]["confused_cards"] == []
     assert report["review"]["repeated_misses"] == []
     assert report["materials"] == []
+
+
+# ---------------------------------------------------------------------------
+# PDF download
+# ---------------------------------------------------------------------------
+
+
+def _pdf_text(data):
+    import pymupdf
+
+    with pymupdf.open(stream=data, filetype="pdf") as pdf:
+        return pdf.page_count, "\n".join(page.get_text() for page in pdf)
+
+
+def test_pdf_download_requires_login(client):
+    assert client.get("/me/report.pdf").status_code == 401
+
+
+def test_pdf_download_is_an_attachment_with_the_report(client):
+    user_id, auth = _register(client)
+    topic_id = _pursued_topic(client, auth)
+    question = _question(client, auth, topic_id)
+    _answer(user_id, question, True, "2026-12-14 09:00:00")
+    document_id = _document(client, auth, title="Biology <notes> & more")
+    client.patch(f"/api/documents/{document_id}/progress",
+                 json={"group_id": "g-membranes", "status": "confused"}, headers=auth)
+
+    response = client.get("/me/report.pdf?tz_offset=-120", headers=auth)
+    assert response.status_code == 200
+    assert response.mimetype == "application/pdf"
+    disposition = response.headers["Content-Disposition"]
+    assert disposition.startswith("attachment;")
+    assert 'filename="ahaia-weekly-report-' in disposition
+
+    _, text = _pdf_text(response.data)
+    assert "Weekly Learning Report" in text
+    assert "Membranes" in text
+    # Learner-written text is shown as typed, not interpreted as HTML.
+    assert "Biology <notes> & more" in text
+
+
+def test_pdf_flows_onto_more_pages_when_long(client):
+    user_id, auth = _register(client)
+    for i in range(40):
+        _document(client, auth, title=f"Material number {i}")
+
+    page_count, text = _pdf_text(_pdf_for(client, auth))
+    assert page_count > 1
+    assert "Material number 0" in text and "Material number 39" in text
+
+
+def test_empty_account_still_gets_a_pdf(client):
+    _, auth = _register(client)
+    _, text = _pdf_text(_pdf_for(client, auth))
+    assert "No materials uploaded yet." in text
+
+
+def _pdf_for(client, auth):
+    response = client.get("/me/report.pdf", headers=auth)
+    assert response.status_code == 200
+    return response.data

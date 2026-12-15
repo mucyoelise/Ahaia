@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 from dotenv import load_dotenv
 import sqlite3
@@ -18,6 +18,7 @@ from chunking import chunk_extracted, chunk_pasted_text
 import documents_store as docstore
 import learner_topics
 import learning_report
+import learning_report_pdf
 import quiz_bank
 import rechunk
 from chunking.ids import has_stable_ids
@@ -320,13 +321,31 @@ def knowledge_map(user):
 def my_weekly_report(user):
     """The learner's weekly learning report (see learning_report.py). `tz_offset` is
     the browser's Date.getTimezoneOffset(), so days match the learner's own calendar."""
+    return jsonify(_build_my_report(user))
+
+
+@app.route("/me/report.pdf", methods=["GET"])
+@require_user
+def download_my_weekly_report(user):
+    """The same report as a PDF download (see learning_report_pdf.py)."""
+    report = _build_my_report(user)
+    return Response(
+        learning_report_pdf.render_pdf(report, user["email"]),
+        mimetype="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{learning_report_pdf.filename(report)}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+def _build_my_report(user):
     tz_offset = learning_report.parse_tz_offset(request.args.get("tz_offset"))
     conn = sqlite3.connect(DB_PATH)
     try:
-        report = learning_report.build_report(conn, user["id"], compute_mastery, tz_offset)
+        return learning_report.build_report(conn, user["id"], compute_mastery, tz_offset)
     finally:
         conn.close()
-    return jsonify(report)
 
 
 # Topics this learner is currently pursuing (see learner_topics.py)

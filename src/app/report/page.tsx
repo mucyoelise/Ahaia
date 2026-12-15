@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { HiArrowTrendingUp, HiArrowTrendingDown, HiMinus, HiCheckCircle } from 'react-icons/hi2';
+import { HiArrowTrendingUp, HiArrowTrendingDown, HiMinus, HiCheckCircle, HiArrowDownTray } from 'react-icons/hi2';
 import Header from '../components/ui/Header';
 import Navigation from '../components/ui/Navigation';
 import { useAuthStore } from '../store/useAuthStore';
@@ -360,6 +360,36 @@ export default function ReportPage() {
     report.activity.longest_streak === 0 &&
     report.materials.length === 0 &&
     report.topics.length === 0;
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  // The API needs the token in a header, so a plain <a href> can't fetch the file:
+  // fetch it here, then hand the browser the bytes as a download.
+  const downloadPdf = async () => {
+    if (!token || !report) return;
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      const tzOffset = new Date().getTimezoneOffset();
+      const response = await fetch(`${API_URL}/me/report.pdf?tz_offset=${tzOffset}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error();
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `ahaia-weekly-report-${report.period.end_date}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      setDownloadError("The download didn't work. Please try again.");
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   const nextTopic = report?.topics.find((topic) => topic.state === 'active' && topic.status !== 'mastered');
 
   return (
@@ -367,7 +397,23 @@ export default function ReportPage() {
       <Header />
       <main className="flex-1 p-4 sm:p-8">
         <div className="w-full max-w-3xl mx-auto">
-          <h1 className="text-3xl sm:text-4xl font-bold mb-2 text-white">Weekly Learning Report</h1>
+          <div className="flex flex-wrap items-start justify-between gap-4 mb-2">
+            <h1 className="text-3xl sm:text-4xl font-bold text-white">Weekly Learning Report</h1>
+            {report && (
+              <button
+                type="button"
+                onClick={downloadPdf}
+                disabled={downloading}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-grape text-on-accent text-sm font-semibold hover:brightness-110 disabled:opacity-60 disabled:cursor-wait"
+              >
+                <HiArrowDownTray className="w-4 h-4" aria-hidden="true" />
+                {downloading ? 'Preparing PDF...' : 'Download PDF'}
+              </button>
+            )}
+          </div>
+          {downloadError && (
+            <p role="alert" className="text-sm text-red-400 mb-2">{downloadError}</p>
+          )}
           <p className="text-gray-400 mb-8">
             {report
               ? `${formatDay(report.period.start_date, { month: 'long', day: 'numeric' })} – ${formatDay(report.period.end_date, { month: 'long', day: 'numeric', year: 'numeric' })}`
