@@ -17,6 +17,7 @@ from extraction import extract_document, ExtractionError, MAX_UPLOAD_BYTES
 from chunking import chunk_extracted, chunk_pasted_text
 import documents_store as docstore
 import learner_topics
+import learning_report
 import quiz_bank
 import rechunk
 from chunking.ids import has_stable_ids
@@ -168,7 +169,13 @@ def require_user(function):
     return wrapped
 
 
-def compute_mastery(user_id):
+def compute_mastery(user_id, as_of=None):
+    """Mastery per topic. With `as_of` (a UTC "YYYY-MM-DD HH:MM:SS" string), only
+    answers given before that moment count: the weekly report uses it to show
+    how each topic has moved since last week."""
+    before = "AND a.created_at < ?" if as_of else ""
+    qc_before = "AND qa.created_at < ?" if as_of else ""
+    params = (user_id, as_of, user_id, as_of) if as_of else (user_id, user_id)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     # Two kinds of evidence, merged into one newest-first history per topic:
@@ -176,7 +183,7 @@ def compute_mastery(user_id):
     #  - quick-check answers inside uploaded materials, for documents the learner
     #    filed under a topic (`quick_check_attempts` -> documents.topic_id)
     rows = conn.execute(
-        """
+        f"""
         SELECT 'quiz' AS source, a.id AS row_id, a.is_correct AS is_correct,
                a.created_at AS created_at, COALESCE(q.topic_id, a.kept_topic_id) AS topic_id
         FROM attempts a
@@ -184,14 +191,15 @@ def compute_mastery(user_id):
         WHERE a.user_id = ?
           -- Left out: answers about a removed topic, or about material that isn't filed.
           AND (q.topic_id IS NOT NULL OR a.kept_topic_id IS NOT NULL OR (q.id IS NOT NULL AND q.document_id IS NULL))
+          {before}
         UNION ALL
         SELECT 'quick_check' AS source, qa.id, qa.is_correct, qa.created_at, d.topic_id
         FROM quick_check_attempts qa
         JOIN documents d ON d.id = qa.document_id AND d.user_id = qa.user_id
-        WHERE qa.user_id = ? AND d.topic_id IS NOT NULL
+        WHERE qa.user_id = ? AND d.topic_id IS NOT NULL {qc_before}
         ORDER BY created_at DESC, row_id DESC
         """,
-        (user_id, user_id),
+        params,
     ).fetchall()
     topics = {
         row["id"]: {
@@ -305,6 +313,20 @@ def me(user):
 @require_user
 def knowledge_map(user):
     return jsonify({"topics": compute_mastery(user["id"])})
+
+
+@app.route("/me/report", methods=["GET"])
+@require_user
+def my_weekly_report(user):
+    """The learner's weekly learning report (see learning_report.py). `tz_offset` is
+    the browser's Date.getTimezoneOffset(), so days match the learner's own calendar."""
+    tz_offset = learning_report.parse_tz_offset(request.args.get("tz_offset"))
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        report = learning_report.build_report(conn, user["id"], compute_mastery, tz_offset)
+    finally:
+        conn.close()
+    return jsonify(report)
 
 
 # Topics this learner is currently pursuing (see learner_topics.py)
