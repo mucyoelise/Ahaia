@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { HiSparkles, HiFire } from 'react-icons/hi2';
 import { useAuthStore } from '../../store/useAuthStore';
-import { firstNameFromEmail } from '../../lib/displayName';
+import ProfileLink from './ProfileLink';
 import ThemeToggle from './ThemeToggle';
 
 const Header: React.FC = () => {
@@ -23,6 +23,7 @@ const Header: React.FC = () => {
     { label: 'Quizzes', href: '/quizzes' },
     { label: 'Knowledge Map', href: '/progress' },
     { label: 'My Materials', href: '/library' },
+    ...(user?.is_admin ? [{ label: 'Admin', href: '/admin' }] : []),
   ];
 
   return (
@@ -70,12 +71,7 @@ const Header: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2 bg-surface border border-slate-700/80 rounded-full pl-1.5 pr-4 py-1.5">
-                <span className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-sm font-bold text-on-accent">
-                  {user.email.charAt(0).toUpperCase()}
-                </span>
-                <span className="text-sm text-slate-300 max-w-[110px] truncate" title={user.email}>
-                  {firstNameFromEmail(user.email)}
-                </span>
+                <ProfileLink user={user} />
                 <button
                   type="button"
                   onClick={handleLogout}

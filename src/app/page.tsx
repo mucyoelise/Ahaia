@@ -27,7 +27,8 @@ import {
   FiAlertCircle,
 } from 'react-icons/fi';
 import { useAuthStore } from './store/useAuthStore';
-import { firstNameFromEmail } from './lib/displayName';
+import { displayName } from './lib/displayName';
+import ProfileLink from './components/ui/ProfileLink';
 import { useReelStore, topicColor, ChunkResponse, SavedDocumentDetail, discardPendingSync } from './store/useReelStore';
 import { displayTopics } from './store/mergedCards';
 import ReelPlayer from './components/reels/ReelPlayer';
@@ -504,12 +505,7 @@ export default function HomePage() {
 
                 {/* User avatar & dropdown */}
                 <div className="flex items-center gap-2 bg-surface border border-slate-700/80 rounded-full pl-1.5 pr-4 py-1.5">
-                  <span className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-sm font-bold text-on-accent">
-                    {user.email.charAt(0).toUpperCase()}
-                  </span>
-                  <span className="text-sm text-slate-300 max-w-[120px] truncate" title={user.email}>
-                    {firstNameFromEmail(user.email)}
-                  </span>
+                  <ProfileLink user={user} />
                   <button
                     onClick={handleLogout}
                     className="ml-1 text-xs text-slate-400 hover:text-red-400 transition-colors"
@@ -559,7 +555,7 @@ export default function HomePage() {
               <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
                 Welcome back,{' '}
                 <span className="text-sky-400">
-                  {firstNameFromEmail(user?.email)}
+                  {displayName(user)}
                 </span>
               </h1>
             </div>

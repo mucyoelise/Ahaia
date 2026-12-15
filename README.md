@@ -29,6 +29,16 @@ python app.py                   # http://localhost:5000
 or the local-dev default in `backend/seed.py` if that's blank. To start over with an empty
 database, stop the backend, delete `backend/quiz_app.db`, then run `python seed.py` again.
 
+### Admin report
+
+`/admin` shows every learner's topics, materials and results plus a dated activity log, and
+downloads it all as a PDF. To give an account access, register it in the app, then run this in
+`backend/` (add `--remove` to take access away) and sign in again:
+
+```bash
+.venv\Scripts\python.exe make_admin.py you@example.com
+```
+
 AI simplification is optional: set `LLM_PROVIDER` and `LLM_API_KEY` in `backend/.env`
 (see the comments there). Without them the app works the same, just without AI features.
 

@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify
+from flask import Flask, Response, request, jsonify
 from flask_cors import CORS
 from dotenv import load_dotenv
 import sqlite3
@@ -15,8 +15,11 @@ load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 from extraction import extract_document, ExtractionError, MAX_UPLOAD_BYTES
 from chunking import chunk_extracted, chunk_pasted_text
+import admin_pdf
+import admin_report
 import documents_store as docstore
 import learner_topics
+import profiles
 import quiz_bank
 import rechunk
 from chunking.ids import has_stable_ids
@@ -29,6 +32,8 @@ MASTERY_IMPROVING_THRESHOLD = 0.5
 MASTERY_THRESHOLD = 0.8
 MASTERED_ATTEMPT_COUNT = 5
 MASTERY_ATTEMPT_LIMIT = 10
+ADMIN_PAGE_LOG_LIMIT = 200
+ADMIN_PDF_LOG_LIMIT = 2000  # about ten seconds to draw
 
 app = Flask(__name__)
 CORS(app)
@@ -136,6 +141,8 @@ def init_db():
     docstore.init_documents_tables(conn)
     learner_topics.init_learner_topic_tables(conn, docstore._ensure_column)
     quiz_bank.init_quiz_bank(conn, docstore._ensure_column)
+    profiles.init_profile_columns(conn, docstore._ensure_column)
+    admin_report.init_activity_log(conn)
 
     conn.close()
 
@@ -164,6 +171,20 @@ def require_user(function):
         user = get_token_user()
         if not user:
             return jsonify({"error": "Authentication required"}), 401
+        return function(user, *args, **kwargs)
+    return wrapped
+
+
+def require_admin(function):
+    @wraps(function)
+    @require_user
+    def wrapped(user, *args, **kwargs):
+        # Read from the database every time, so removing access takes effect at once.
+        conn = sqlite3.connect(DB_PATH)
+        allowed = admin_report.is_admin(conn, user["id"])
+        conn.close()
+        if not allowed:
+            return jsonify({"error": "This page is for administrators only."}), 403
         return function(user, *args, **kwargs)
     return wrapped
 
@@ -261,23 +282,28 @@ def register():
     password = data.get("password", "")
     if not email or not password:
         return jsonify({"error": "Email and password are required"}), 400
+    try:
+        first_name = profiles.clean_name(data.get("first_name"), "First name")
+        last_name = profiles.clean_name(data.get("last_name"), "Last name")
+    except profiles.ProfileError as error:
+        return jsonify({"error": str(error)}), 400
 
     conn = sqlite3.connect(DB_PATH)
     try:
         cursor = conn.execute(
-            "INSERT INTO users (email, password_hash) VALUES (?, ?)",
-            (email, generate_password_hash(password)),
+            "INSERT INTO users (email, password_hash, first_name, last_name) VALUES (?, ?, ?, ?)",
+            (email, generate_password_hash(password), first_name, last_name),
         )
         conn.commit()
         user_id = cursor.lastrowid
-        created_at = conn.execute("SELECT created_at FROM users WHERE id = ?", (user_id,)).fetchone()[0]
+        user = profiles.public_user(conn, user_id)
     except sqlite3.IntegrityError:
         conn.close()
         return jsonify({"error": "Email already registered"}), 400
     conn.close()
     return jsonify({
         "token": token_serializer.dumps({"user_id": user_id}),
-        "user": {"id": user_id, "email": email, "created_at": created_at},
+        "user": user,
     }), 201
 
 
@@ -285,20 +311,105 @@ def register():
 def login():
     data = request.json or {}
     conn = sqlite3.connect(DB_PATH)
-    user = conn.execute("SELECT * FROM users WHERE email = ?", (data.get("email", "").strip().lower(),)).fetchone()
-    conn.close()
-    if not user or not check_password_hash(user[2], data.get("password", "")):
+    row = conn.execute(
+        "SELECT id, password_hash FROM users WHERE email = ?", (data.get("email", "").strip().lower(),)
+    ).fetchone()
+    if not row or not check_password_hash(row[1], data.get("password", "")):
+        conn.close()
         return jsonify({"error": "Invalid email or password"}), 401
+    user = profiles.public_user(conn, row[0])
+    admin_report.record(conn, row[0], "signed_in")
+    conn.close()
     return jsonify({
-        "token": token_serializer.dumps({"user_id": user[0]}),
-        "user": {"id": user[0], "email": user[1], "created_at": user[3]},
+        "token": token_serializer.dumps({"user_id": user["id"]}),
+        "user": user,
     })
 
 
 @app.route("/auth/me", methods=["GET"])
 @require_user
 def me(user):
-    return jsonify(user)
+    return _profile_response(user["id"])
+
+
+def _profile_response(user_id, change=None):
+    """Runs `change(conn)`, if given, and answers with the user as it is now."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        if change:
+            change(conn)
+        return jsonify(profiles.public_user(conn, user_id))
+    finally:
+        conn.close()
+
+
+@app.route("/auth/me", methods=["PUT"])
+@require_user
+def update_me(user):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "First name is required."}), 400
+    try:
+        first_name = profiles.clean_name(data.get("first_name"), "First name")
+        last_name = profiles.clean_name(data.get("last_name"), "Last name")
+    except profiles.ProfileError as error:
+        return jsonify({"error": str(error)}), 400
+    if not first_name:
+        return jsonify({"error": "First name is required."}), 400
+    return _profile_response(user["id"], lambda conn: profiles.update_names(conn, user["id"], first_name, last_name))
+
+
+@app.route("/auth/me/photo", methods=["PUT"])
+@require_user
+def upload_my_photo(user):
+    file = request.files.get("photo")
+    if not file:
+        return jsonify({"error": "Choose a photo to upload."}), 400
+    try:
+        photo = profiles.prepare_photo(file.read(profiles.MAX_PHOTO_BYTES + 1))
+    except profiles.ProfileError as error:
+        return jsonify({"error": str(error)}), 400
+    return _profile_response(user["id"], lambda conn: profiles.set_photo(conn, user["id"], photo))
+
+
+@app.route("/auth/me/photo", methods=["DELETE"])
+@require_user
+def delete_my_photo(user):
+    return _profile_response(user["id"], lambda conn: profiles.set_photo(conn, user["id"], None))
+
+
+def _admin_report(log_limit, downloaded_by=None):
+    options = admin_report.parse_options(request.args)
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        if downloaded_by is not None:
+            admin_report.record(conn, downloaded_by, "report")
+        return admin_report.build_report(conn, compute_mastery, log_limit=log_limit, **options)
+    finally:
+        conn.close()
+
+
+@app.route("/admin/report", methods=["GET"])
+@require_admin
+def get_admin_report(_user):
+    try:
+        return jsonify(_admin_report(ADMIN_PAGE_LOG_LIMIT))
+    except admin_report.ReportError as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@app.route("/admin/report.pdf", methods=["GET"])
+@require_admin
+def download_admin_report(user):
+    try:
+        report = _admin_report(ADMIN_PDF_LOG_LIMIT, downloaded_by=user["id"])
+    except admin_report.ReportError as error:
+        return jsonify({"error": str(error)}), 400
+    return Response(
+        admin_pdf.render_pdf(report),
+        mimetype="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="ahaia-report.pdf"', "Cache-Control": "no-store"},
+    )
 
 
 @app.route("/knowledge-map", methods=["GET"])

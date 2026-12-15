@@ -1,5 +1,6 @@
 import io
 
+import pymupdf
 from pptx import Presentation
 from pptx.util import Inches
 
@@ -706,3 +707,31 @@ def test_figure_reference_line_stays_with_text_before_it():
     parts = paginate_card(content, max_weight=30)
     for part in parts:
         assert not part[-1]["text"].endswith(":"), parts
+
+
+def test_landscape_pdf_deck_becomes_cards():
+    # A deck exported to PDF is laid out as slides, but its blocks carry page
+    # numbers and paragraphs; they used to be dropped, leaving no cards at all.
+    pdf = pymupdf.open()
+    for title, lines in [
+        ("Biology 101", ["Intro lecture"]),
+        ("Photosynthesis", ["Plants convert light energy into chemical energy.", "• It happens in the chloroplast"]),
+        ("Photosynthesis (cont.)", ["Oxygen is released as a by-product."]),
+        ("Respiration", ["Cells release energy from glucose."]),
+    ]:
+        page = pdf.new_page(width=960, height=540)
+        page.insert_text((50, 80), title, fontsize=32)
+        for index, line in enumerate(lines):
+            page.insert_text((50, 150 + index * 50), line, fontsize=16)
+
+    extracted = extract_document(pdf.tobytes(), "deck.pdf")
+    assert extracted["layout"] == "slides"
+    cards = [card for topic in chunk_extracted(extracted)["topics"] for card in topic["cards"]]
+
+    assert [card["title"] for card in cards] == ["Photosynthesis", "Respiration"]
+    assert [card["source"] for card in cards] == [{"page": 2}, {"page": 4}]
+    assert [block["text"] for block in cards[0]["content"]] == [
+        "Plants convert light energy into chemical energy.",
+        "It happens in the chloroplast",
+        "Oxygen is released as a by-product.",
+    ]

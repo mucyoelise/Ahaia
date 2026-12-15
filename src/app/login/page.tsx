@@ -31,6 +31,7 @@ export default function LoginPage() {
   const login = useAuthStore((state) => state.login);
   const hydrated = useAuthStore((state) => state.hydrated);
   const existingToken = useAuthStore((state) => state.token);
+  const landingPage = useAuthStore((state) => (state.user?.is_admin ? '/admin' : '/'));
 
   // Form states
   const [email, setEmail] = useState('');
@@ -59,10 +60,10 @@ export default function LoginPage() {
   // Handle existing logged-in session
   useEffect(() => {
     if (hydrated && existingToken) {
-      // If user is already authenticated, redirect to home
-      router.replace('/');
+      // If user is already authenticated, redirect to home (or the report, for admins)
+      router.replace(landingPage);
     }
-  }, [hydrated, existingToken, router]);
+  }, [hydrated, existingToken, landingPage, router]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -103,7 +104,7 @@ export default function LoginPage() {
 
       // Brief transition before redirect
       setTimeout(() => {
-        router.push('/');
+        router.push(data.user.is_admin ? '/admin' : '/');
       }, 400);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unable to connect to login server';

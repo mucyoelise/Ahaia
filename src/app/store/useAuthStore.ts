@@ -1,10 +1,15 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
-interface User {
+export interface User {
   id: number;
   email: string;
   created_at: string;
+  // Missing from logins saved in the browser before names and photos existed.
+  first_name?: string | null;
+  last_name?: string | null;
+  photo?: string | null; // data URL
+  is_admin?: boolean; // only decides what to show; the server checks it on every request
 }
 
 interface AuthStore {
@@ -13,6 +18,7 @@ interface AuthStore {
   hydrated: boolean;
   login: (token: string, user: User) => void;
   register: (token: string, user: User) => void;
+  updateUser: (user: User) => void;
   logout: () => void;
 }
 
@@ -24,6 +30,7 @@ export const useAuthStore = create<AuthStore>()(
       hydrated: false,
       login: (token, user) => set({ token, user }),
       register: (token, user) => set({ token, user }),
+      updateUser: (user) => set({ user }),
       logout: () => set({ token: null, user: null }),
     }),
     {

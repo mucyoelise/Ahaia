@@ -46,7 +46,7 @@ def chunk_slides(extracted: dict) -> list:
                 "title_source": title_source,
                 "content": content,
                 "notes": notes,
-                "location": {"slide": slide_no},  # kept at the first slide for display
+                "location": _card_location(slide_blocks, slide_no),  # kept at the first slide for display
                 "_last_slide": slide_no,  # used only to check consecutiveness while merging
             }
         )
@@ -55,11 +55,20 @@ def chunk_slides(extracted: dict) -> list:
     return _assign_topics(merged, extracted.get("title") or "Untitled document")
 
 
+def _slide_number(location: dict):
+    """PowerPoint blocks carry a slide number; a deck exported to PDF carries pages."""
+    return location.get("slide", location.get("page"))
+
+
+def _card_location(slide_blocks: list, slide_no: int) -> dict:
+    return {"slide": slide_no} if "slide" in slide_blocks[0]["location"] else {"page": slide_no}
+
+
 def _group_by_slide(blocks: list) -> list:
     slides: dict = {}
     order = []
     for block in blocks:
-        slide_no = block["location"].get("slide")
+        slide_no = _slide_number(block["location"])
         if slide_no is None:
             continue
         if slide_no not in slides:
@@ -78,7 +87,8 @@ def _slide_parts(slide_blocks: list):
             title = block["text"]
         elif block["type"] == "notes":
             notes = block["text"]
-        elif block["type"] in ("list_item", "table"):
+        else:
+            # PDF decks also yield paragraphs and extra headings, not only bullets.
             content.append(content_block(block))
     return title, content, notes
 
@@ -105,7 +115,7 @@ def _merge_continued_slides(items: list) -> list:
 
         if previous is not None and _continues(previous, item, base_title, is_marked):
             previous["content"] = previous["content"] + item["content"]
-            previous["_last_slide"] = item["location"]["slide"]
+            previous["_last_slide"] = item["_last_slide"]
             if item["notes"]:
                 previous["notes"] = (
                     f"{previous['notes']}\n\n{item['notes']}" if previous["notes"] else item["notes"]
@@ -117,7 +127,7 @@ def _merge_continued_slides(items: list) -> list:
             if base_title:
                 item["title"] = base_title
             else:
-                item["title"] = derive_fallback_title(item["content"]) or f"Slide {item['location']['slide']}"
+                item["title"] = derive_fallback_title(item["content"]) or f"Slide {_slide_number(item['location'])}"
                 item["title_source"] = "generated_fallback"
         merged.append(item)
     return merged
@@ -130,7 +140,7 @@ def _continues(previous: dict, item: dict, base_title: str, is_marked: bool) -> 
         return False
     # "Topic (cont.)" is explicit; a repeated plain title only counts when the
     # slides are consecutive (the same title much later is likely a recap).
-    return is_marked or previous["_last_slide"] == item["location"]["slide"] - 1
+    return is_marked or previous["_last_slide"] == _slide_number(item["location"]) - 1
 
 
 def _assign_topics(items: list, document_title: str) -> list:

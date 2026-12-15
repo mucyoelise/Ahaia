@@ -8,6 +8,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { HiSparkles, HiEnvelope, HiLockClosed } from 'react-icons/hi2';
 import { FiArrowRight, FiShield, FiKey, FiCheck } from 'react-icons/fi';
 import { useAuthStore } from '../store/useAuthStore';
+import { MAX_NAME_LENGTH } from '../lib/displayName';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -17,6 +18,8 @@ export default function RegisterPage() {
   const hydrated = useAuthStore((state) => state.hydrated);
   const existingToken = useAuthStore((state) => state.token);
 
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -34,6 +37,11 @@ export default function RegisterPage() {
     e.preventDefault();
     setError('');
     setSuccess('');
+
+    if (!firstName.trim()) {
+      setError('First name is required.');
+      return;
+    }
 
     if (!email || !password) {
       setError('Email and password are required.');
@@ -56,7 +64,12 @@ export default function RegisterPage() {
       const response = await fetch(`${API_URL}/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
+        body: JSON.stringify({
+          first_name: firstName,
+          last_name: lastName,
+          email: email.trim().toLowerCase(),
+          password,
+        }),
       });
 
       const data = await response.json();
@@ -169,6 +182,40 @@ export default function RegisterPage() {
           </AnimatePresence>
 
           <form onSubmit={handleRegister} className="space-y-4">
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="reg-first-name" className="block text-xs font-medium text-slate-300 mb-1.5">
+                  First Name
+                </label>
+                <input
+                  id="reg-first-name"
+                  type="text"
+                  value={firstName}
+                  onChange={(e) => setFirstName(e.target.value)}
+                  placeholder="Your first name"
+                  required
+                  maxLength={MAX_NAME_LENGTH}
+                  autoComplete="given-name"
+                  className="w-full bg-surface border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
+                />
+              </div>
+              <div>
+                <label htmlFor="reg-last-name" className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Last Name <span className="text-slate-400">(optional)</span>
+                </label>
+                <input
+                  id="reg-last-name"
+                  type="text"
+                  value={lastName}
+                  onChange={(e) => setLastName(e.target.value)}
+                  placeholder="Your last name"
+                  maxLength={MAX_NAME_LENGTH}
+                  autoComplete="family-name"
+                  className="w-full bg-surface border border-slate-700/80 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/50 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 outline-none transition-colors"
+                />
+              </div>
+            </div>
+
             <div>
               <label htmlFor="reg-email" className="block text-xs font-medium text-slate-300 mb-1.5">
                 Email Address

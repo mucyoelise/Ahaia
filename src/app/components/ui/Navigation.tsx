@@ -3,8 +3,9 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { FaHome, FaQuestionCircle, FaChartBar, FaPlus } from 'react-icons/fa';
+import { FaHome, FaQuestionCircle, FaChartBar, FaPlus, FaUserShield } from 'react-icons/fa';
 import { useAuthStore } from '../../store/useAuthStore';
+import { displayName } from '../../lib/displayName';
 
 const Navigation: React.FC = () => {
   const pathname = usePathname();
@@ -54,6 +55,12 @@ const Navigation: React.FC = () => {
                 <FaPlus />
                 <span>Create</span>
               </Link>
+              {user.is_admin && (
+                <Link href="/admin" className={linkClass('/admin')} aria-current={isActive('/admin') ? 'page' : undefined}>
+                  <FaUserShield />
+                  <span>Admin</span>
+                </Link>
+              )}
             </>
           )}
         </nav>
@@ -61,7 +68,7 @@ const Navigation: React.FC = () => {
         {isLoggedIn ? (
           <div className="flex items-center gap-2">
             <span className="text-xs text-slate-400 hidden sm:inline max-w-[130px] truncate">
-              {user.email}
+              {displayName(user)}
             </span>
             <button
               type="button"
