@@ -24,6 +24,7 @@ const Header: React.FC = () => {
     { label: 'Knowledge Map', href: '/progress' },
     { label: 'My Report', href: '/report' },
     { label: 'My Materials', href: '/library' },
+    ...(user?.role === 'admin' ? [{ label: 'Admin', href: '/admin' }] : []),
   ];
 
   return (

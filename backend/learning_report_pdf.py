@@ -227,7 +227,15 @@ def report_html(report: dict, email: str) -> str:
 
 
 def render_pdf(report: dict, email: str) -> bytes:
-    story = pymupdf.Story(html=report_html(report, email), user_css=CSS)
+    return html_to_pdf(report_html(report, email))
+
+
+def html_to_pdf(html: str, images: dict | None = None) -> bytes:
+    """`images` maps the file names used in <img src> to their bytes."""
+    archive = pymupdf.Archive()
+    for name, content in (images or {}).items():
+        archive.add(content, name)
+    story = pymupdf.Story(html=html, user_css=CSS, archive=archive)
     buffer = io.BytesIO()
     writer = pymupdf.DocumentWriter(buffer)
     page = pymupdf.paper_rect("a4")
