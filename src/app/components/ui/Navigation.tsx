@@ -3,7 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { FaHome, FaQuestionCircle, FaChartBar, FaPlus, FaClipboardList } from 'react-icons/fa';
+import { FaHome, FaQuestionCircle, FaChartBar, FaPlus, FaClipboardList, FaUserShield } from 'react-icons/fa';
 import { useAuthStore } from '../../store/useAuthStore';
 
 const Navigation: React.FC = () => {
@@ -34,8 +34,8 @@ const Navigation: React.FC = () => {
   
   return (
     <div className="fixed bottom-0 left-0 right-0 bg-canvas/90 backdrop-blur-md border-t border-slate-800 z-30">
-      <div className="max-w-3xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
-        <nav aria-label="Main navigation" className="flex items-center gap-2">
+      <div className="max-w-4xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
+        <nav aria-label="Main navigation" className="flex items-center gap-2 min-w-0 overflow-x-auto [scrollbar-width:none]">
           <Link href="/" className={linkClass('/')} aria-current={isActive('/') ? 'page' : undefined}>
             <FaHome />
             <span>Home</span>
@@ -58,6 +58,12 @@ const Navigation: React.FC = () => {
                 <FaPlus />
                 <span>Create</span>
               </Link>
+              {user.role === 'admin' && (
+                <Link href="/admin" className={linkClass('/admin')} aria-current={isActive('/admin') ? 'page' : undefined}>
+                  <FaUserShield />
+                  <span>Admin</span>
+                </Link>
+              )}
             </>
           )}
         </nav>

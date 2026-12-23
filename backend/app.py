@@ -15,6 +15,8 @@ load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 from extraction import extract_document, ExtractionError, MAX_UPLOAD_BYTES
 from chunking import chunk_extracted, chunk_pasted_text
+import admin_report
+import admin_report_pdf
 import documents_store as docstore
 import learner_topics
 import learning_report
@@ -138,6 +140,9 @@ def init_db():
     docstore.init_documents_tables(conn)
     learner_topics.init_learner_topic_tables(conn, docstore._ensure_column)
     quiz_bank.init_quiz_bank(conn, docstore._ensure_column)
+    # 'learner' or 'admin'. Only make_admin.py ever sets 'admin'.
+    docstore._ensure_column(conn, "users", "role", "TEXT NOT NULL DEFAULT 'learner'")
+    conn.commit()
 
     conn.close()
 
@@ -155,7 +160,7 @@ def get_token_user():
         return None
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    user = conn.execute("SELECT id, email, created_at FROM users WHERE id = ?", (data.get("user_id"),)).fetchone()
+    user = conn.execute("SELECT id, email, created_at, role FROM users WHERE id = ?", (data.get("user_id"),)).fetchone()
     conn.close()
     return dict(user) if user else None
 
@@ -166,6 +171,17 @@ def require_user(function):
         user = get_token_user()
         if not user:
             return jsonify({"error": "Authentication required"}), 401
+        return function(user, *args, **kwargs)
+    return wrapped
+
+
+def require_admin(function):
+    """The role is read from the database on every request, so revoking it works at once."""
+    @wraps(function)
+    @require_user
+    def wrapped(user, *args, **kwargs):
+        if user["role"] != "admin":
+            return jsonify({"error": "Admin access required"}), 403
         return function(user, *args, **kwargs)
     return wrapped
 
@@ -286,7 +302,7 @@ def register():
     conn.close()
     return jsonify({
         "token": token_serializer.dumps({"user_id": user_id}),
-        "user": {"id": user_id, "email": email, "created_at": created_at},
+        "user": {"id": user_id, "email": email, "created_at": created_at, "role": "learner"},
     }), 201
 
 
@@ -294,13 +310,16 @@ def register():
 def login():
     data = request.json or {}
     conn = sqlite3.connect(DB_PATH)
-    user = conn.execute("SELECT * FROM users WHERE email = ?", (data.get("email", "").strip().lower(),)).fetchone()
+    user = conn.execute(
+        "SELECT id, email, password_hash, created_at, role FROM users WHERE email = ?",
+        (data.get("email", "").strip().lower(),),
+    ).fetchone()
     conn.close()
     if not user or not check_password_hash(user[2], data.get("password", "")):
         return jsonify({"error": "Invalid email or password"}), 401
     return jsonify({
         "token": token_serializer.dumps({"user_id": user[0]}),
-        "user": {"id": user[0], "email": user[1], "created_at": user[3]},
+        "user": {"id": user[0], "email": user[1], "created_at": user[3], "role": user[4]},
     })
 
 
@@ -346,6 +365,51 @@ def _build_my_report(user):
         return learning_report.build_report(conn, user["id"], compute_mastery, tz_offset)
     finally:
         conn.close()
+
+
+# Admin portal (see admin_report.py for the filters)
+def _build_admin_report():
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        filters = admin_report.parse_filters(conn, request.args)
+        return admin_report.build_report(conn, filters, compute_mastery)
+    finally:
+        conn.close()
+
+
+@app.errorhandler(admin_report.InvalidFilter)
+def handle_invalid_report_filter(error):
+    return jsonify({"error": str(error)}), 400
+
+
+def _download(content: bytes, mimetype: str, filename: str):
+    return Response(
+        content,
+        mimetype=mimetype,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
+
+
+@app.route("/admin/report", methods=["GET"])
+@require_admin
+def get_admin_report(_admin):
+    return jsonify(_build_admin_report())
+
+
+@app.route("/admin/report.pdf", methods=["GET"])
+@require_admin
+def download_admin_report_pdf(_admin):
+    report = _build_admin_report()
+    return _download(
+        admin_report_pdf.render_pdf(report), "application/pdf", admin_report.filename(report, "pdf")
+    )
+
+
+@app.route("/admin/report.csv", methods=["GET"])
+@require_admin
+def download_admin_report_csv(_admin):
+    report = _build_admin_report()
+    return _download(admin_report.render_csv(report), "text/csv", admin_report.filename(report, "csv"))
 
 
 # Topics this learner is currently pursuing (see learner_topics.py)

@@ -5,6 +5,9 @@ interface User {
   id: number;
   email: string;
   created_at: string;
+  // Missing on sessions saved before roles existed. Only decides what is shown:
+  // the backend checks the role itself on every admin request.
+  role?: 'learner' | 'admin';
 }
 
 interface AuthStore {

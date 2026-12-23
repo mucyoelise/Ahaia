@@ -34,6 +34,20 @@ AI simplification is optional: set `LLM_PROVIDER` and `LLM_API_KEY` in `backend/
 
 Tests: `python -m pytest` in `backend/`, and `npm test` in the project root.
 
+## Admin portal
+
+Admins see every learner's progress at `/admin`, filter it (course, period, status, activity,
+email) and download the filtered report as PDF or CSV. A "course" is a topic. Nobody can become
+an admin through the website; run this in `backend/`:
+
+```bash
+python make_admin.py someone@example.com            # promote, or create if new
+python make_admin.py someone@example.com --revoke   # back to a normal learner
+```
+
+Set a long random `SECRET_KEY` in `backend/.env` before deploying. It signs login tokens, so with
+the blank default anyone could forge an admin login.
+
 ## Getting Started
 
 First, run the development server:
